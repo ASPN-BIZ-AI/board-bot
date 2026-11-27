@@ -1,0 +1,71 @@
+name: Board sync
+
+# Each run queues the next one through the `cadence` environment, whose wait
+# timer (10 min) sets the interval. Waiting on an environment does not hold a
+# runner. The hourly schedule only restarts the chain if it ever breaks.
+# To pause the bot: Actions → Board sync → ··· → Disable workflow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      delay:
+        description: Wait for the cadence timer before syncing
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 * * * *"
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: board-sync
+  cancel-in-progress: false
+
+jobs:
+  cadence:
+    if: github.event_name == 'workflow_dispatch' && inputs.delay
+    runs-on: ubuntu-latest
+    environment: cadence
+    steps:
+      - run: echo "Interval elapsed."
+
+  sync:
+    needs: cadence
+    if: ${{ !cancelled() && needs.cadence.result != 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Sync board
+        run: python -m boardbot --apply
+        env:
+          PYTHONPATH: src
+          BOARD_TOKEN: ${{ secrets.BOARD_TOKEN }}
+          BOARD_MEMBERS: ${{ secrets.BOARD_MEMBERS }}
+          BOARD_ORG: ${{ vars.BOARD_ORG }}
+          BOARD_PROJECT_NUMBER: ${{ vars.BOARD_PROJECT_NUMBER }}
+          BOARD_NOTICE_REPO: ${{ vars.BOARD_NOTICE_REPO }}
+          BOARD_NOTICE_ASSIGNEE: ${{ vars.BOARD_NOTICE_ASSIGNEE }}
+
+  next:
+    needs: sync
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Queue next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          pending=$(gh run list --workflow sync.yml --limit 20 --json databaseId,status \
+            --jq "[.[] | select(.databaseId != ${{ github.run_id }} and .status != \"completed\")] | length")
+          if [ "$pending" -gt 0 ]; then
+            echo "A run is already queued; not adding another."
+            exit 0
+          fi
+          gh workflow run sync.yml -f delay=true

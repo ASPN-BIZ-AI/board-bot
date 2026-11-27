@@ -1,0 +1,75 @@
+"""Command line entry point: ``python -m boardbot [--apply]``."""
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+from datetime import datetime, timezone
+
+from . import __version__
+from .board import Board
+from .client import GitHubClient, GraphQLError, RateLimited
+from .config import ConfigError, load_settings
+from .notices import warn_if_token_expiring
+from .planner import Kind, build_plan
+from .sync import Report, Synchronizer
+
+log = logging.getLogger("boardbot")
+
+
+def _write_summary(report: Report, applied: bool) -> None:
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    mode = "applied" if applied else "dry run"
+    with open(path, "a", encoding="utf-8") as summary:
+        summary.write(f"### Board sync ({mode})\n\n{report.summary()}\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="boardbot", description=__doc__)
+    parser.add_argument("--apply", action="store_true",
+                        help="write changes (default is a dry run)")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    parser.add_argument("--version", action="version", version=__version__)
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(levelname)-7s %(message)s")
+    try:
+        settings = load_settings()
+    except ConfigError as exc:
+        log.error("configuration: %s", exc)
+        return 2
+
+    client = GitHubClient(settings.token)
+    try:
+        board = Board(client, settings.organization, settings.project_number)
+        candidates = board.scan(settings.fields.imported)
+        plan = build_plan(board.items(candidates), settings.members,
+                          fields=settings.fields, field_names=board.field_names,
+                          now=datetime.now(timezone.utc), settle=settings.settle)
+    except RateLimited:
+        log.warning("rate limited while reading the board; will retry next run")
+        return 0
+    except GraphQLError as exc:
+        log.error("could not read the board: %s", exc)
+        return 1
+
+    log.info("%d candidate(s): %d to convert, %d to assign, %d settling",
+             len(candidates), plan.count(Kind.CONVERT), plan.count(Kind.ASSIGN), plan.settling)
+    report = Synchronizer(board, settings, dry_run=not args.apply).run(plan)
+    log.info(report.summary())
+    _write_summary(report, args.apply)
+
+    try:
+        warn_if_token_expiring(client, settings.notice_repository, settings.notice_assignee)
+    except GraphQLError as exc:
+        log.warning("token check skipped: %s", exc)
+
+    return 1 if report.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

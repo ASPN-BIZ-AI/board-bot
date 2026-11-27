@@ -1,0 +1,86 @@
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from boardbot.board import DRAFT, ISSUE, Item
+from boardbot.config import Fields, Member
+from boardbot.planner import Kind, build_plan, resolve_owner
+
+NOW = datetime(2026, 11, 27, 3, 0, tzinfo=timezone.utc)
+FIELDS = Fields()
+MEMBERS = {
+    "alice": Member("alice", "alice-gh", "AI", "team-a"),
+    "bob": Member("bob", "bob-gh", "RPA", "team-b"),
+}
+FIELD_NAMES = ["Title", FIELDS.owner, FIELDS.team, FIELDS.imported, "alice 2026", "bob 2026"]
+
+
+def item(kind=DRAFT, *, minutes_ago=10, assignees=(), **values):
+    return Item(
+        id=f"item-{len(values)}-{kind}",
+        kind=kind,
+        content_id="content",
+        updated_at=NOW - timedelta(minutes=minutes_ago),
+        assignees=frozenset(assignees),
+        values=values,
+    )
+
+
+def plan_for(*items):
+    return build_plan(items, MEMBERS, fields=FIELDS, field_names=FIELD_NAMES,
+                      now=NOW, settle=timedelta(minutes=2))
+
+
+class ResolveOwnerTest(unittest.TestCase):
+    def test_owner_field_takes_precedence(self):
+        card = item(**{FIELDS.owner: "bob", "alice 2026": "W48"})
+        self.assertEqual(resolve_owner(card, FIELDS, ["alice 2026"]), "bob")
+
+    def test_falls_back_to_lane(self):
+        card = item(**{"alice 2026": "W48"})
+        self.assertEqual(resolve_owner(card, FIELDS, ["alice 2026", "bob 2026"]), "alice")
+
+    def test_unknown_when_nothing_set(self):
+        self.assertIsNone(resolve_owner(item(), FIELDS, ["alice 2026"]))
+
+
+class BuildPlanTest(unittest.TestCase):
+    def test_new_draft_is_converted_and_fields_filled(self):
+        plan = plan_for(item(**{"alice 2026": "W48"}))
+        [action] = plan.actions
+        self.assertIs(action.kind, Kind.CONVERT)
+        self.assertEqual(action.member.repository, "team-a")
+        self.assertTrue(action.fill_owner)
+        self.assertTrue(action.fill_team)
+
+    def test_existing_fields_are_not_overwritten(self):
+        plan = plan_for(item(**{FIELDS.owner: "bob", FIELDS.team: "RPA"}))
+        [action] = plan.actions
+        self.assertFalse(action.fill_owner)
+        self.assertFalse(action.fill_team)
+
+    def test_recently_edited_draft_waits(self):
+        plan = plan_for(item(minutes_ago=1, **{FIELDS.owner: "alice"}))
+        self.assertEqual(plan.actions, [])
+        self.assertEqual(plan.settling, 1)
+
+    def test_imported_cards_are_left_alone(self):
+        plan = plan_for(item(**{FIELDS.owner: "alice", FIELDS.imported: "notion-1"}))
+        self.assertEqual(plan.actions, [])
+
+    def test_unlisted_people_are_left_alone(self):
+        plan = plan_for(item(**{FIELDS.owner: "carol"}))
+        self.assertEqual(plan.actions, [])
+
+    def test_unassigned_issue_gets_assignee(self):
+        plan = plan_for(item(ISSUE, **{FIELDS.owner: "bob"}))
+        [action] = plan.actions
+        self.assertIs(action.kind, Kind.ASSIGN)
+        self.assertEqual(action.member.login, "bob-gh")
+
+    def test_assigned_issue_is_untouched(self):
+        plan = plan_for(item(ISSUE, assignees=["bob-gh"], **{FIELDS.owner: "bob"}))
+        self.assertEqual(plan.actions, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
