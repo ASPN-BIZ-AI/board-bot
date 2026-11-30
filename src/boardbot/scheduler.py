@@ -140,11 +140,11 @@ def _create_bar(board: Board, rollup: Rollup, fields: ScheduleFields, logins: di
         board.delete_item(item)
         raise
     # From here on the bar is recognised, so the next run repairs anything left unset.
-    board.set_single_select(item, fields.owner, rollup.owner)
+    values = [(fields.owner, board.option_value(fields.owner, rollup.owner)),
+              (fields.start, {"date": rollup.start}), (fields.end, {"date": rollup.end})]
     if rollup.task:
-        board.set_single_select(item, fields.task, rollup.task)
-    board.set_date(item, fields.start, rollup.start)
-    board.set_date(item, fields.end, rollup.end)
+        values.append((fields.task, board.option_value(fields.task, rollup.task)))
+    board.set_values(item, values)
 
 
 def _update_bar(board: Board, row, changes: dict[str, str], *, fields: ScheduleFields,

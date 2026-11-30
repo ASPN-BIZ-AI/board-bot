@@ -30,6 +30,9 @@ class FakeBoard:
     def update_draft(self, draft_id, **kwargs):
         self.calls.append(("update_draft", draft_id))
 
+    def option_value(self, field, option):
+        return {"singleSelectOptionId": option}
+
     def __getattr__(self, name):  # set_date, set_number, set_text, set_single_select, delete_item
         return lambda *args: self.calls.append((name,) + args)
 
@@ -48,6 +51,7 @@ class SyncScheduleTest(unittest.TestCase):
         names = [call[0] for call in board.calls]
         self.assertEqual(report.failed, 0)
         self.assertIn("set_date", names)
+        self.assertIn("set_values", names)
         self.assertIn(("add_draft", "[AI] tool", ("alice-gh",)), board.calls)
         self.assertEqual(report.bars, 1)
 

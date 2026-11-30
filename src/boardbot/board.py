@@ -295,6 +295,22 @@ class Board:
             "value": {"text": value},
         })
 
+    def set_values(self, item_id: str, values: list[tuple[str, dict]]) -> None:
+        """Set several field values on one item in a single request."""
+        if not values:
+            return
+        definitions, operations, variables = [], [], {}
+        for index, (field_name, value) in enumerate(values):
+            variables[f"v{index}"] = {"projectId": self.id, "itemId": item_id,
+                                      "fieldId": self._fields[field_name]["id"], "value": value}
+            definitions.append(f"$v{index}: UpdateProjectV2ItemFieldValueInput!")
+            operations.append(f"f{index}: updateProjectV2ItemFieldValue(input: $v{index}) {{ projectV2Item {{ id }} }}")
+        self._client.execute("mutation(" + ", ".join(definitions) + ") { " + " ".join(operations) + " }",
+                             **variables)
+
+    def option_value(self, field_name: str, option: str) -> dict:
+        return {"singleSelectOptionId": self.option_id(field_name, option)}
+
     def set_number(self, item_id: str, field_name: str, value: float) -> None:
         self._client.execute(_SET_VALUE, input={
             "projectId": self.id,
