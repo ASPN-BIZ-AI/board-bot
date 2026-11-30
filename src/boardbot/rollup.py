@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Iterable, Sequence
 
-from .schedule import Row, ScheduleFields, effort_days, span, week_of
+from .schedule import OPTION, Row, ScheduleFields, effort_days, span, week_of
 
 MARKER = "wbs:"
 WINDOW = timedelta(weeks=26)
@@ -67,8 +67,15 @@ def normalise(title: str) -> str:
     return re.sub(r"\s+", " ", first_line).strip().lower()
 
 
+def task_identity(task: str) -> str:
+    """Stable part of a task name: its WBS code ("3.2"), so renaming a task keeps its bars."""
+    parts = OPTION.match(task)
+    return f"code:{parts['code']}" if parts else f"name:{task}"
+
+
 def _key(owner: str, task: str, first_week: date) -> str:
-    digest = hashlib.sha1(f"{owner}|task:{task}|{first_week.isoformat()}".encode()).hexdigest()
+    identity = task_identity(task)
+    digest = hashlib.sha1(f"{owner}|{identity}|{first_week.isoformat()}".encode()).hexdigest()
     return MARKER + digest[:16]
 
 

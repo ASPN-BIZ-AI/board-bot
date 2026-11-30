@@ -87,6 +87,17 @@ class RollupTest(unittest.TestCase):
         result = plan(bar)
         self.assertEqual((result.create, result.delete), ([], [bar]))
 
+    def test_renaming_a_task_keeps_its_bar(self):
+        before = plan(card("2026-11-20", task="2.4 AI · tool")).create[0]
+        after = plan(card("2026-11-20", task="2.4 AI - tooling")).create[0]
+        self.assertEqual(before.key, after.key)
+        bar = Row("bar", before.title, None, {F.imported: before.marker, F.owner: "alice", F.task: before.task,
+                                              F.start: before.start, F.end: before.end}, "draft")
+        result = plan(bar, card("2026-11-20", task="2.4 AI - tooling"))
+        self.assertEqual((result.create, result.delete), ([], []))
+        [(row, changes)] = result.update
+        self.assertEqual(changes[F.task], "2.4 AI - tooling")
+
     def test_normalise_uses_first_line(self):
         self.assertEqual(normalise("  Foo   Bar \nsecond"), "foo bar")
 
