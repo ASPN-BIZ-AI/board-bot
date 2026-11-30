@@ -25,7 +25,8 @@ from typing import Iterable, Mapping, Sequence
 WEEK = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 EFFORT = re.compile(r"(\d+(?:\.\d+)?)\s*일")
 KEYWORDS = re.compile(r"키워드\s*:\s*(.+)$")
-OPTION = re.compile(r"^(?P<code>\d+(?:\.\d+)*)\s+(?P<area>[^·]+?)\s*·\s*(?P<task>.+)$")
+# "3.2 세무 · 원천세"; a spaced "-" or "|" also works because "·" is awkward to type.
+OPTION = re.compile(r"^(?P<code>\d+(?:\.\d+)*)\s+(?P<area>.+?)\s*(?:·|\s-\s|\s\|\s)\s*(?P<task>.+)$")
 COMMON = "공통"
 ARCHIVE = re.compile(r"^\d{4}년$")
 WORK_DAYS = 5

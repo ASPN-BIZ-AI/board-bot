@@ -79,6 +79,10 @@ class GuessTest(unittest.TestCase):
     def test_longest_keyword_wins(self):
         self.assertEqual(guess_task("[Tax] withholding upload", RULES), "3.2 Tax · withholding")
 
+    def test_hyphen_separator_is_accepted(self):
+        rules = task_rules([("3.9 세무 - 종합소득세", None), ("5.15 고객사 | 신규사", None)])
+        self.assertEqual([r.keywords for r in rules], [("종합소득세",), ("신규사",)])
+
     def test_specific_keyword_beats_area_word(self):
         self.assertEqual(guess_task("[Tax] withholding upload", RULES), "3.2 Tax · withholding")
 
