@@ -59,6 +59,8 @@ class ReadTest(unittest.TestCase):
     def test_lane_detection(self):
         self.assertTrue(is_week_lane("alice 2026", LANE))
         self.assertTrue(is_week_lane("2025년", LANE))
+        self.assertTrue(is_week_lane("2026년 상반기", LANE))
+        self.assertTrue(is_week_lane("2026년 하반기", LANE))
         self.assertFalse(is_week_lane("작성자", LANE))
 
 

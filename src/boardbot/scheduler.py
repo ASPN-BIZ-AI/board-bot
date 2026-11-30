@@ -10,7 +10,10 @@ from .board import Board
 from .client import GraphQLError, RateLimited
 from .config import Settings
 from .planner import LANE
-from .rollup import Rollup, plan_rollups
+from .rollup import Rollup, is_rollup, plan_rollups
+
+MASS_DELETE_FLOOR = 40     # weekly churn when the 26-week window moves is well below this
+MASS_DELETE_RATIO = 0.25
 from .schedule import ScheduleFields, Update, is_week_lane, plan_schedule, task_rules
 
 log = logging.getLogger(__name__)
@@ -87,6 +90,13 @@ def sync_schedule(board: Board, settings: Settings, *, now: datetime,
 def _sync_rollups(board: Board, rows: list, *, lanes: list[str], fields: ScheduleFields, now: datetime,
                   dry_run: bool, logins: dict[str, str], report: ScheduleReport, limit: int, deadline: float) -> None:
     plan = plan_rollups(rows, lanes=lanes, fields=fields, now=now)
+    existing = sum(1 for row in rows if is_rollup(row, fields))
+    if len(plan.delete) > max(MASS_DELETE_FLOOR, existing * MASS_DELETE_RATIO):
+        # A partial board read or a renamed lane field looks exactly like "everything ended".
+        log.error("bars: refusing to delete %d of %d bars in one run; check the board and lane fields",
+                  len(plan.delete), existing)
+        report.failed += 1
+        return
     work = ([("delete", row) for row in plan.delete] + [("update", item) for item in plan.update]
             + [("create", rollup) for rollup in plan.create])
     for index, (kind, payload) in enumerate(work):
@@ -123,7 +133,13 @@ def _assignees(owner: str | None, logins: dict[str, str]) -> frozenset[str]:
 
 def _create_bar(board: Board, rollup: Rollup, fields: ScheduleFields, logins: dict[str, str]) -> None:
     item, _ = board.add_draft(rollup.title, rollup.body, _assignees(rollup.owner, logins))
-    board.set_text(item, fields.imported, rollup.marker)  # marker first, so a half-made bar is still recognised
+    try:
+        board.set_text(item, fields.imported, rollup.marker)
+    except Exception:
+        # Without its marker the draft would be an unmanaged stray; take it back out.
+        board.delete_item(item)
+        raise
+    # From here on the bar is recognised, so the next run repairs anything left unset.
     board.set_single_select(item, fields.owner, rollup.owner)
     if rollup.task:
         board.set_single_select(item, fields.task, rollup.task)

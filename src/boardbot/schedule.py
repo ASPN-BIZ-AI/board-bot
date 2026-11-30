@@ -28,7 +28,7 @@ KEYWORDS = re.compile(r"키워드\s*:\s*(.+)$")
 # "3.2 세무 · 원천세"; a spaced "-" or "|" also works because "·" is awkward to type.
 OPTION = re.compile(r"^(?P<code>\d+(?:\.\d+)*)\s+(?P<area>.+?)\s*(?:·|\s-\s|\s\|\s)\s*(?P<task>.+)$")
 COMMON = "공통"
-ARCHIVE = re.compile(r"^\d{4}년$")
+ARCHIVE = re.compile(r"^\d{4}년(?:\s.+)?$")  # "2025년", "2026년 상반기"
 WORK_DAYS = 5
 
 

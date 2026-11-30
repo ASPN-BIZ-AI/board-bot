@@ -58,5 +58,28 @@ class SyncScheduleTest(unittest.TestCase):
         self.assertEqual(board.calls, [])
 
 
+class SafetyTest(unittest.TestCase):
+    def test_mass_delete_is_refused(self):
+        bars = [Row(f"bar{i}", "x", None, {F.imported: f"wbs:{i:016x}:00000000", F.owner: "alice"}, "d")
+                for i in range(60)]
+        board = FakeBoard(bars)
+        report = sync_schedule(board, settings(), now=NOW, dry_run=False)
+        self.assertEqual([c for c in board.calls if c[0] == "delete_item"], [])
+        self.assertEqual(report.failed, 1)
+
+    def test_half_made_bar_is_removed(self):
+        card = Row("card", "[AI] tool", None, {F.owner: "alice", "alice 2026": "2026-11-27",
+                                               F.effort: "1일 · 20%", F.task: "2.4 AI · tool",
+                                               F.start: "2026-11-23", F.end: "2026-11-23", F.days: 1.0})
+        board = FakeBoard([card])
+
+        def broken_set_text(*args):
+            raise RuntimeError("boom")
+        board.set_text = broken_set_text
+        with self.assertRaises(RuntimeError):
+            sync_schedule(board, settings(), now=NOW, dry_run=False)
+        self.assertIn(("delete_item", "bar-item"), board.calls)
+
+
 if __name__ == "__main__":
     unittest.main()
