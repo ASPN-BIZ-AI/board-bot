@@ -119,7 +119,7 @@ def _body(owner: str, run: list[tuple[date, Row]], fields: ScheduleFields) -> st
     lines = [f"**{owner}** · 주간 카드 {len(run)}장 · 소요 {total:g}일", ""]
     for (week, row), effort in sorted(zip(run, efforts), key=lambda pair: pair[0][0], reverse=True):
         first_line = row.title.strip().splitlines()[0].strip()
-        lines.append(f"- {week.isoformat()} 주 · {'-' if effort is None else f'{effort:g}일'} · {first_line}")
+        lines.append(f"- {week.isoformat()} 주 · {'소요 미입력' if effort is None else f'{effort:g}일'} · {first_line}")
     lines += ["", "봇이 같은 제목의 주간 카드를 묶어 만든 막대입니다. 주간 카드를 고치면 10분 안에 따라 바뀝니다."]
     return "\n".join(lines)
 
