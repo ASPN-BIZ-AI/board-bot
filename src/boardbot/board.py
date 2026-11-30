@@ -75,6 +75,7 @@ mutation($input: UpdateProjectV2ItemFieldValueInput!) {
   updateProjectV2ItemFieldValue(input: $input) { projectV2Item { id } }
 }"""
 
+# Also used to rename drafts: the input takes any of title / body / assigneeIds.
 _SET_DRAFT_ASSIGNEES = """
 mutation($input: UpdateProjectV2DraftIssueInput!) {
   updateProjectV2DraftIssue(input: $input) { draftIssue { id } }
@@ -101,8 +102,8 @@ query($id: ID!, $after: String) {
         nodes {
           id
           content {
-            ... on DraftIssue { title updatedAt }
-            ... on Issue { title updatedAt }
+            ... on DraftIssue { id title updatedAt }
+            ... on Issue { id title updatedAt }
           }
           %s
         }
@@ -120,6 +121,18 @@ _FIELD_VALUE = """
           }"""
 
 _SET_VALUE = _SET_SINGLE_SELECT
+
+_UPDATE_DRAFT = _SET_DRAFT_ASSIGNEES  # UpdateProjectV2DraftIssueInput takes title, body or assignees
+
+_ADD_DRAFT = """
+mutation($input: AddProjectV2DraftIssueInput!) {
+  addProjectV2DraftIssue(input: $input) { projectItem { id } }
+}"""
+
+_DELETE_ITEM = """
+mutation($input: DeleteProjectV2ItemInput!) {
+  deleteProjectV2Item(input: $input) { deletedItemId }
+}"""
 
 _USER = "query($login: String!) { user(login: $login) { id } }"
 _REPOSITORY = """
@@ -244,12 +257,30 @@ class Board:
                     if found is not None:
                         values[name] = found
                 yield Row(node["id"], content.get("title") or "",
-                          _parse_time(content.get("updatedAt")), values)
+                          _parse_time(content.get("updatedAt")), values, content.get("id") or "")
             if not page["pageInfo"]["hasNextPage"]:
                 return
             cursor = page["pageInfo"]["endCursor"]
 
     # -- writing ---------------------------------------------------------
+
+    def add_draft(self, title: str, body: str = "") -> str:
+        data = self._client.execute(_ADD_DRAFT, input={"projectId": self.id, "title": title, "body": body})
+        return data["addProjectV2DraftIssue"]["projectItem"]["id"]
+
+    def rename_draft(self, draft_id: str, title: str) -> None:
+        self._client.execute(_UPDATE_DRAFT, input={"draftIssueId": draft_id, "title": title})
+
+    def delete_item(self, item_id: str) -> None:
+        self._client.execute(_DELETE_ITEM, input={"projectId": self.id, "itemId": item_id})
+
+    def set_text(self, item_id: str, field_name: str, value: str) -> None:
+        self._client.execute(_SET_VALUE, input={
+            "projectId": self.id,
+            "itemId": item_id,
+            "fieldId": self._fields[field_name]["id"],
+            "value": {"text": value},
+        })
 
     def set_number(self, item_id: str, field_name: str, value: float) -> None:
         self._client.execute(_SET_VALUE, input={

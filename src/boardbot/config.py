@@ -44,6 +44,7 @@ class Settings:
     settle: timedelta = timedelta(minutes=2)
     max_conversions: int = 100
     max_schedule_updates: int = 300
+    max_rollup_changes: int = 60
     time_budget: float = 300.0
 
 

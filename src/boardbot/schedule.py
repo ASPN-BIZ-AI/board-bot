@@ -48,6 +48,7 @@ class Row:
     title: str
     updated_at: datetime | None
     values: Mapping[str, object] = field(default_factory=dict)
+    content_id: str = ""
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,7 @@ from .board import Board
 from .client import GraphQLError, RateLimited
 from .config import Settings
 from .planner import LANE
+from .rollup import Rollup, plan_rollups
 from .schedule import ScheduleFields, Update, is_week_lane, plan_schedule, task_rules
 
 log = logging.getLogger(__name__)
@@ -20,6 +21,7 @@ class ScheduleReport:
     dated: int = 0
     tasked: int = 0
     measured: int = 0
+    bars: int = 0
     failed: int = 0
     deferred: int = 0
     skipped: bool = False
@@ -27,7 +29,7 @@ class ScheduleReport:
     def summary(self) -> str:
         if self.skipped:
             return "schedule skipped (fields missing)"
-        return (f"dates {self.dated}, tasks {self.tasked}, effort {self.measured}, "
+        return (f"dates {self.dated}, tasks {self.tasked}, effort {self.measured}, bars {self.bars}, "
                 f"failed {self.failed}, deferred {self.deferred}")
 
 
@@ -41,7 +43,8 @@ def sync_schedule(board: Board, settings: Settings, *, now: datetime,
 
     lanes = [name for name in board.field_names if is_week_lane(name, LANE)]
     wanted = [fields.owner, fields.start, fields.end, fields.task, fields.effort, fields.days, fields.imported, *lanes]
-    updates = plan_schedule(board.rows([n for n in wanted if n in names]),
+    rows = list(board.rows([n for n in wanted if n in names]))
+    updates = plan_schedule(rows,
                             lanes=lanes, rules=task_rules(board.options(fields.task), settings.task_aliases),
                             fields=fields, now=now, settle=settings.settle)
 
@@ -72,7 +75,65 @@ def sync_schedule(board: Board, settings: Settings, *, now: datetime,
             report.measured += 1
         else:
             report.dated += 1
+
+    if not report.deferred:
+        _sync_rollups(board, rows, lanes=lanes, fields=fields, now=now, dry_run=dry_run,
+                      report=report, limit=settings.max_rollup_changes,
+                      deadline=started + settings.time_budget)
     return report
+
+
+def _sync_rollups(board: Board, rows: list, *, lanes: list[str], fields: ScheduleFields, now: datetime,
+                  dry_run: bool, report: ScheduleReport, limit: int, deadline: float) -> None:
+    plan = plan_rollups(rows, lanes=lanes, fields=fields, now=now)
+    work = ([("delete", row) for row in plan.delete] + [("update", item) for item in plan.update]
+            + [("create", rollup) for rollup in plan.create])
+    for index, (kind, payload) in enumerate(work):
+        remaining = len(work) - index
+        if index >= limit or time.monotonic() > deadline:
+            log.info("bars: leaving %d change(s) for the next run", remaining)
+            report.deferred += remaining
+            return
+        log.info("bar %s %s", kind, payload.id if kind == "delete" else
+                 payload[0].id if kind == "update" else payload.key)
+        if dry_run:
+            continue
+        try:
+            if kind == "delete":
+                board.delete_item(payload.id)
+            elif kind == "update":
+                _update_bar(board, *payload, fields=fields)
+            else:
+                _create_bar(board, payload, fields)
+        except RateLimited:
+            log.warning("rate limited, leaving %d bar change(s) for the next run", remaining)
+            report.deferred += remaining
+            return
+        except GraphQLError as exc:
+            report.failed += 1
+            log.error("bar %s failed: %s", kind, exc)
+            continue
+        report.bars += 1
+
+
+def _create_bar(board: Board, rollup: Rollup, fields: ScheduleFields) -> None:
+    item = board.add_draft(rollup.title, "주간 카드를 묶은 간트 막대입니다. 봇이 자동으로 관리하니 수정하지 마세요.")
+    board.set_text(item, fields.imported, rollup.key)  # marker first, so a half-made bar is still recognised
+    board.set_single_select(item, fields.owner, rollup.owner)
+    if rollup.task:
+        board.set_single_select(item, fields.task, rollup.task)
+    board.set_date(item, fields.start, rollup.start)
+    board.set_date(item, fields.end, rollup.end)
+
+
+def _update_bar(board: Board, row, changes: dict[str, str], *, fields: ScheduleFields) -> None:
+    for name, value in changes.items():
+        if name == "title":
+            board.rename_draft(row.content_id, value)
+        elif name in (fields.owner, fields.task):
+            board.set_single_select(row.id, name, value)
+        else:
+            board.set_date(row.id, name, value)
 
 
 def _apply(board: Board, update: Update, fields: ScheduleFields) -> None:
