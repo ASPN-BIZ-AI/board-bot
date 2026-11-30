@@ -22,20 +22,19 @@ def plan(*rows):
 
 
 class RollupTest(unittest.TestCase):
-    def test_consecutive_weeks_of_a_task_become_one_bar(self):
-        result = plan(card("2026-11-06"), card("2026-11-13", "AI tool v2"), card("2026-11-20", effort="2일 · 40%"))
+    def test_consecutive_weeks_of_a_title_become_one_bar(self):
+        result = plan(card("2026-11-06"), card("2026-11-13", "AI  TOOL"), card("2026-11-20", effort="2일 · 40%"))
         self.assertEqual(len(result.create), 1)
         bar = result.create[0]
         self.assertEqual((bar.start, bar.end, bar.owner, bar.task), ("2026-11-02", "2026-11-17", "alice", TASK))
         self.assertTrue(bar.key.startswith(MARKER))
 
-    def test_same_week_cards_share_one_bar(self):
-        result = plan(*[card("2026-10-02", f"item {i}") for i in range(5)])
-        self.assertEqual(len(result.create), 1)
-        self.assertEqual(result.create[0].title, "item 4 외 4건")
+    def test_different_titles_are_separate_bars(self):
+        result = plan(*[card("2026-10-02", f"item {i}") for i in range(3)])
+        self.assertEqual(sorted(bar.title for bar in result.create), ["item 0", "item 1", "item 2"])
 
-    def test_tasks_are_separate_bars(self):
-        result = plan(card("2026-11-20"), card("2026-11-20", "tax", task="3.2 Tax · wht"))
+    def test_same_title_other_author_is_separate(self):
+        result = plan(card("2026-11-20"), card("2026-11-20", "AI tool", owner="bob"))
         self.assertEqual(len(result.create), 2)
 
     def test_unclassified_cards_get_their_own_bar(self):
@@ -72,11 +71,9 @@ class RollupTest(unittest.TestCase):
         self.assertEqual(len(plan(bar, card("2026-11-13"))), 0)
 
     def test_body_groups_cards_by_week_newest_first(self):
-        body = plan(card("2026-11-13", "a"), card("2026-11-20", "b", effort="2일 · 40%"),
-                    card("2026-11-20", "c")).create[0].body
-        self.assertIn("주간 카드 3장 · 2주 · 소요 4일", body)
-        self.assertLess(body.index("**2026-11-20 주** · 3일"), body.index("**2026-11-13 주** · 1일"))
-        self.assertIn("- b (2일)", body)
+        body = plan(card("2026-11-13"), card("2026-11-20", effort="2일 · 40%")).create[0].body
+        self.assertIn("주간 카드 2장 · 2주 · 소요 3일", body)
+        self.assertLess(body.index("**2026-11-20 주** · 2일"), body.index("**2026-11-13 주** · 1일"))
 
     def test_orphan_bar_is_removed(self):
         bar = Row("bar", "gone", None, {F.imported: MARKER + "0" * 16, F.owner: "alice"}, "draft")
@@ -89,8 +86,6 @@ class RollupTest(unittest.TestCase):
 
     def test_renaming_a_task_keeps_its_bar(self):
         before = plan(card("2026-11-20", task="2.4 AI · tool")).create[0]
-        after = plan(card("2026-11-20", task="2.4 AI - tooling")).create[0]
-        self.assertEqual(before.key, after.key)
         bar = Row("bar", before.title, None, {F.imported: before.marker, F.owner: "alice", F.task: before.task,
                                               F.start: before.start, F.end: before.end}, "draft")
         result = plan(bar, card("2026-11-20", task="2.4 AI - tooling"))

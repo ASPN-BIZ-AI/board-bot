@@ -1,9 +1,9 @@
-"""One roadmap bar per author and task instead of one per weekly card.
+"""One roadmap bar per piece of work instead of one per weekly card.
 
-For the roadmap we fold the weekly cards of one author under one task into a
-single "rollup" draft that spans the consecutive weeks they cover (a pause of
-more than two weeks starts a new bar), so a week never shows the same person
-twice in a task. Rollups are owned by
+People log the same work week after week under the same title. For the roadmap
+we fold consecutive weekly cards of one author with the same (normalised) title
+into a single "rollup" draft that spans those weeks (a pause of more than two
+weeks starts a new bar). Untitled cards are left out. Rollups are owned by
 the bot: they are created, stretched, retitled and removed as the weekly cards
 change, and are recognised by an ``wbs:<key>`` marker in the imported-id field,
 which also keeps the draft-to-issue conversion away from them.
@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Iterable, Sequence
 
-from .schedule import OPTION, Row, ScheduleFields, effort_days, span, week_of
+from .schedule import Row, ScheduleFields, effort_days, span, week_of
 
 MARKER = "wbs:"
 WINDOW = timedelta(weeks=26)
@@ -67,15 +67,9 @@ def normalise(title: str) -> str:
     return re.sub(r"\s+", " ", first_line).strip().lower()
 
 
-def task_identity(task: str) -> str:
-    """Stable part of a task name: its WBS code ("3.2"), so renaming a task keeps its bars."""
-    parts = OPTION.match(task)
-    return f"code:{parts['code']}" if parts else f"name:{task}"
-
-
-def _key(owner: str, task: str, first_week: date) -> str:
-    identity = task_identity(task)
-    digest = hashlib.sha1(f"{owner}|{identity}|{first_week.isoformat()}".encode()).hexdigest()
+def _key(owner: str, title: str, first_week: date) -> str:
+    # Keyed by title, not task, so renaming or re-picking a task updates the bar in place.
+    digest = hashlib.sha1(f"{owner}|{title}|{first_week.isoformat()}".encode()).hexdigest()
     return MARKER + digest[:16]
 
 
@@ -84,7 +78,7 @@ UNTITLED = {"", "제목 없음", "untitled"}
 
 def desired_rollups(rows: Iterable[Row], *, lanes: Sequence[str], fields: ScheduleFields,
                     today: date) -> dict[str, Rollup]:
-    """One bar per author, task and stretch of consecutive weeks."""
+    """One bar per author, title and stretch of consecutive weeks."""
     cards: dict[tuple[str, str], list[tuple[date, Row]]] = {}
     for row in rows:
         owner = row.values.get(fields.owner)
@@ -93,20 +87,19 @@ def desired_rollups(rows: Iterable[Row], *, lanes: Sequence[str], fields: Schedu
         week = week_of(row, lanes)
         if not week or normalise(row.title) in UNTITLED or week < today - WINDOW:
             continue
-        task = str(row.values.get(fields.task) or "")
-        cards.setdefault((str(owner), task), []).append((week, row))
+        cards.setdefault((str(owner), normalise(row.title)), []).append((week, row))
 
     wanted: dict[str, Rollup] = {}
-    for (owner, task), entries in cards.items():
+    for (owner, title), entries in cards.items():
         entries.sort(key=lambda entry: (entry[0], entry[1].id))
         run: list[tuple[date, Row]] = []
         for entry in entries:
             if run and entry[0] - run[-1][0] > MAX_GAP:
-                rollup = _fold(owner, task, run, fields)
+                rollup = _fold(owner, title, run, fields)
                 wanted[rollup.key] = rollup
                 run = []
             run.append(entry)
-        rollup = _fold(owner, task, run, fields)
+        rollup = _fold(owner, title, run, fields)
         wanted[rollup.key] = rollup
     return wanted
 
@@ -115,14 +108,17 @@ def _first_line(title: str) -> str:
     return title.strip().splitlines()[0].strip() if title.strip() else ""
 
 
-def _fold(owner: str, task: str, run: list[tuple[date, Row]], fields: ScheduleFields) -> Rollup:
+def _fold(owner: str, title: str, run: list[tuple[date, Row]], fields: ScheduleFields) -> Rollup:
     spans = [span(week, effort_days(row, fields)) for week, row in run]
-    latest = _first_line(run[-1][1].title)
-    others = len({normalise(row.title) for _, row in run} - {normalise(latest)})
-    title = f"{latest} 외 {others}건" if others else latest
-    return Rollup(key=_key(owner, task, run[0][0]), title=title, owner=owner, task=task or None,
-                  start=min(s for s, _ in spans), end=max(e for _, e in spans),
-                  body=_body(owner, task, run, fields))
+    tasks = Counter(str(row.values[fields.task]) for _, row in run if row.values.get(fields.task))
+    latest_task = next((str(row.values[fields.task]) for _, row in reversed(run)
+                        if row.values.get(fields.task)), None)
+    best = max(tasks.values(), default=0)
+    task = latest_task if latest_task and tasks[latest_task] == best else (
+        tasks.most_common(1)[0][0] if tasks else None)
+    return Rollup(key=_key(owner, title, run[0][0]), title=_first_line(run[-1][1].title), owner=owner,
+                  task=task, start=min(s for s, _ in spans), end=max(e for _, e in spans),
+                  body=_body(owner, task or "", run, fields))
 
 
 def _body(owner: str, task: str, run: list[tuple[date, Row]], fields: ScheduleFields) -> str:
@@ -139,7 +135,7 @@ def _body(owner: str, task: str, run: list[tuple[date, Row]], fields: ScheduleFi
         for row, effort in weeks[week]:
             lines.append(f"- {_first_line(row.title)}" + ("" if effort is None else f" ({effort:g}일)"))
         lines.append("")
-    lines.append("봇이 같은 사람·같은 과제의 주간 카드를 묶어 만든 막대입니다. 주간 카드를 고치면 10분 안에 따라 바뀝니다.")
+    lines.append("봇이 같은 사람·같은 제목의 주간 카드를 묶어 만든 막대입니다. 주간 카드를 고치면 10분 안에 따라 바뀝니다.")
     return "\n".join(lines)
 
 
