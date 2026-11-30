@@ -47,6 +47,7 @@ jobs:
           PYTHONPATH: src
           BOARD_TOKEN: ${{ secrets.BOARD_TOKEN }}
           BOARD_MEMBERS: ${{ secrets.BOARD_MEMBERS }}
+          BOARD_TASK_KEYWORDS: ${{ secrets.BOARD_TASK_KEYWORDS }}
           BOARD_ORG: ${{ vars.BOARD_ORG }}
           BOARD_PROJECT_NUMBER: ${{ vars.BOARD_PROJECT_NUMBER }}
           BOARD_NOTICE_REPO: ${{ vars.BOARD_NOTICE_REPO }}

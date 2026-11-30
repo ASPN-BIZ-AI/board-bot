@@ -13,18 +13,19 @@ from .client import GitHubClient, GraphQLError, RateLimited
 from .config import ConfigError, load_settings
 from .notices import warn_if_token_expiring
 from .planner import Kind, build_plan
+from .scheduler import ScheduleReport, sync_schedule
 from .sync import Report, Synchronizer
 
 log = logging.getLogger("boardbot")
 
 
-def _write_summary(report: Report, applied: bool) -> None:
+def _write_summary(report: Report, schedule: ScheduleReport, applied: bool) -> None:
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path:
         return
     mode = "applied" if applied else "dry run"
     with open(path, "a", encoding="utf-8") as summary:
-        summary.write(f"### Board sync ({mode})\n\n{report.summary()}\n")
+        summary.write(f"### Board sync ({mode})\n\n{report.summary()}\n\n{schedule.summary()}\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -61,14 +62,24 @@ def main(argv: list[str] | None = None) -> int:
              len(candidates), plan.count(Kind.CONVERT), plan.count(Kind.ASSIGN), plan.settling)
     report = Synchronizer(board, settings, dry_run=not args.apply).run(plan)
     log.info(report.summary())
-    _write_summary(report, args.apply)
+
+    try:
+        schedule = sync_schedule(board, settings, now=datetime.now(timezone.utc), dry_run=not args.apply)
+    except RateLimited:
+        log.warning("rate limited while reading the schedule; will retry next run")
+        schedule = ScheduleReport(skipped=True)
+    except GraphQLError as exc:
+        log.error("could not update the schedule: %s", exc)
+        schedule = ScheduleReport(failed=1)
+    log.info(schedule.summary())
+    _write_summary(report, schedule, args.apply)
 
     try:
         warn_if_token_expiring(client, settings.notice_repository, settings.notice_assignee)
     except GraphQLError as exc:
         log.warning("token check skipped: %s", exc)
 
-    return 1 if report.failed else 0
+    return 1 if report.failed or schedule.failed else 0
 
 
 if __name__ == "__main__":

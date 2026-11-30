@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from boardbot.config import ConfigError, load_settings, parse_members
+from boardbot.config import ConfigError, load_settings, parse_aliases, parse_members
 
 MEMBERS = json.dumps({"alice": {"login": "alice-gh", "team": "AI", "repository": "team-a"}})
 
@@ -42,6 +42,19 @@ class LoadSettingsTest(unittest.TestCase):
     def test_project_number_must_be_numeric(self):
         with self.assertRaises(ConfigError):
             load_settings({**self.ENV, "BOARD_PROJECT_NUMBER": "one"})
+
+
+
+class ParseAliasesTest(unittest.TestCase):
+    def test_empty_means_no_aliases(self):
+        self.assertEqual(parse_aliases(""), {})
+
+    def test_parses_codes(self):
+        self.assertEqual(parse_aliases('{"2.2": ["a", "b"]}'), {"2.2": ("a", "b")})
+
+    def test_rejects_wrong_shape(self):
+        with self.assertRaises(ConfigError):
+            parse_aliases('{"2.2": "a"}')
 
 
 if __name__ == "__main__":

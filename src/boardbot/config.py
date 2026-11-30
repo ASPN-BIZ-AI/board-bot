@@ -38,10 +38,12 @@ class Settings:
     project_number: int
     members: Mapping[str, Member]
     fields: Fields = field(default_factory=Fields)
+    task_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     notice_repository: str | None = None
     notice_assignee: str | None = None
     settle: timedelta = timedelta(minutes=2)
     max_conversions: int = 100
+    max_schedule_updates: int = 300
     time_budget: float = 300.0
 
 
@@ -70,6 +72,20 @@ def parse_members(raw: str) -> dict[str, Member]:
     return members
 
 
+def parse_aliases(raw: str) -> dict[str, tuple[str, ...]]:
+    """Parse ``{"2.2": ["alias", ...]}`` (WBS code -> extra keywords)."""
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"BOARD_TASK_KEYWORDS is not valid JSON: {exc.msg}") from None
+    if not isinstance(data, dict) or not all(
+            isinstance(v, list) and all(isinstance(w, str) for w in v) for v in data.values()):
+        raise ConfigError('BOARD_TASK_KEYWORDS must look like {"2.2": ["word", ...]}')
+    return {str(code): tuple(words) for code, words in data.items()}
+
+
 def _require(env: Mapping[str, str], name: str) -> str:
     value = env.get(name, "").strip()
     if not value:
@@ -88,6 +104,7 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         organization=_require(env, "BOARD_ORG"),
         project_number=project_number,
         members=parse_members(_require(env, "BOARD_MEMBERS")),
+        task_aliases=parse_aliases(env.get("BOARD_TASK_KEYWORDS", "")),
         notice_repository=env.get("BOARD_NOTICE_REPO") or None,
         notice_assignee=env.get("BOARD_NOTICE_ASSIGNEE") or None,
     )

@@ -1,11 +1,13 @@
 """Read and update a GitHub Projects (v2) board."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Iterator
 
 from .client import GitHubClient
+from .schedule import Row
 
 _PROJECT = """
 query($org: String!, $number: Int!) {
@@ -15,7 +17,7 @@ query($org: String!, $number: Int!) {
       fields(first: 100) {
         nodes {
           ... on ProjectV2FieldCommon { id name }
-          ... on ProjectV2SingleSelectField { options { id name } }
+          ... on ProjectV2SingleSelectField { options { id name description } }
         }
       }
     }
@@ -89,6 +91,35 @@ _ADD_ASSIGNEES = """
 mutation($input: AddAssigneesToAssignableInput!) {
   addAssigneesToAssignable(input: $input) { clientMutationId }
 }"""
+
+_SCHEDULE = """
+query($id: ID!, $after: String) {
+  node(id: $id) {
+    ... on ProjectV2 {
+      items(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          content {
+            ... on DraftIssue { title updatedAt }
+            ... on Issue { title updatedAt }
+          }
+          %s
+        }
+      }
+    }
+  }
+}"""
+
+_FIELD_VALUE = """
+          %s: fieldValueByName(name: %s) {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
+            ... on ProjectV2ItemFieldDateValue { date }
+            ... on ProjectV2ItemFieldNumberValue { number }
+            ... on ProjectV2ItemFieldTextValue { text }
+          }"""
+
+_SET_VALUE = _SET_SINGLE_SELECT
 
 _USER = "query($login: String!) { user(login: $login) { id } }"
 _REPOSITORY = """
@@ -191,7 +222,51 @@ class Board:
             values=values,
         )
 
+    def options(self, field_name: str) -> list[tuple[str, str | None]]:
+        return [(o["name"], o.get("description"))
+                for o in self._fields.get(field_name, {}).get("options", [])]
+
+    def rows(self, field_names: list[str]) -> Iterator[Row]:
+        """Every item with the given field values, read in one light pass."""
+        aliases = {f"f{index}": name for index, name in enumerate(field_names)}
+        selection = "".join(_FIELD_VALUE % (alias, json.dumps(name, ensure_ascii=False))
+                            for alias, name in aliases.items())
+        query = _SCHEDULE % selection
+        cursor = None
+        while True:
+            page = self._client.execute(query, id=self.id, after=cursor)["node"]["items"]
+            for node in filter(None, page["nodes"]):
+                content = node.get("content") or {}
+                values = {}
+                for alias, name in aliases.items():
+                    value = node.get(alias) or {}
+                    found = next((value[k] for k in ("name", "date", "number", "text") if k in value), None)
+                    if found is not None:
+                        values[name] = found
+                yield Row(node["id"], content.get("title") or "",
+                          _parse_time(content.get("updatedAt")), values)
+            if not page["pageInfo"]["hasNextPage"]:
+                return
+            cursor = page["pageInfo"]["endCursor"]
+
     # -- writing ---------------------------------------------------------
+
+    def set_number(self, item_id: str, field_name: str, value: float) -> None:
+        self._client.execute(_SET_VALUE, input={
+            "projectId": self.id,
+            "itemId": item_id,
+            "fieldId": self._fields[field_name]["id"],
+            "value": {"number": value},
+        })
+
+    def set_date(self, item_id: str, field_name: str, value: str) -> None:
+        self._client.execute(_SET_VALUE, input={
+            "projectId": self.id,
+            "itemId": item_id,
+            "fieldId": self._fields[field_name]["id"],
+            "value": {"date": value},
+        })
+
 
     def set_single_select(self, item_id: str, field_name: str, option: str) -> None:
         self._client.execute(_SET_SINGLE_SELECT, input={
