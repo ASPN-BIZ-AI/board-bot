@@ -1,8 +1,9 @@
-"""One roadmap bar per piece of work instead of one per weekly card.
+"""One roadmap bar per author and task instead of one per weekly card.
 
-People log the same work week after week under the same title. For the roadmap
-we fold consecutive weekly cards of one author with the same (normalised) title
-into a single "rollup" draft that spans all of those weeks. Rollups are owned by
+For the roadmap we fold the weekly cards of one author under one task into a
+single "rollup" draft that spans the consecutive weeks they cover (a pause of
+more than two weeks starts a new bar), so a week never shows the same person
+twice in a task. Rollups are owned by
 the bot: they are created, stretched, retitled and removed as the weekly cards
 change, and are recognised by an ``wbs:<key>`` marker in the imported-id field,
 which also keeps the draft-to-issue conversion away from them.
@@ -66,61 +67,72 @@ def normalise(title: str) -> str:
     return re.sub(r"\s+", " ", first_line).strip().lower()
 
 
-def _key(owner: str, title: str, first_week: date) -> str:
-    digest = hashlib.sha1(f"{owner}|{title}|{first_week.isoformat()}".encode()).hexdigest()
+def _key(owner: str, task: str, first_week: date) -> str:
+    digest = hashlib.sha1(f"{owner}|task:{task}|{first_week.isoformat()}".encode()).hexdigest()
     return MARKER + digest[:16]
+
+
+UNTITLED = {"", "제목 없음", "untitled"}
 
 
 def desired_rollups(rows: Iterable[Row], *, lanes: Sequence[str], fields: ScheduleFields,
                     today: date) -> dict[str, Rollup]:
+    """One bar per author, task and stretch of consecutive weeks."""
     cards: dict[tuple[str, str], list[tuple[date, Row]]] = {}
     for row in rows:
         owner = row.values.get(fields.owner)
         if not owner or is_rollup(row, fields):
             continue
         week = week_of(row, lanes)
-        title = normalise(row.title)
-        if not week or not title or week < today - WINDOW:
+        if not week or normalise(row.title) in UNTITLED or week < today - WINDOW:
             continue
-        cards.setdefault((str(owner), title), []).append((week, row))
+        task = str(row.values.get(fields.task) or "")
+        cards.setdefault((str(owner), task), []).append((week, row))
 
     wanted: dict[str, Rollup] = {}
-    for (owner, title), entries in cards.items():
-        entries.sort(key=lambda entry: entry[0])
+    for (owner, task), entries in cards.items():
+        entries.sort(key=lambda entry: (entry[0], entry[1].id))
         run: list[tuple[date, Row]] = []
         for entry in entries:
             if run and entry[0] - run[-1][0] > MAX_GAP:
-                rollup = _fold(owner, title, run, fields)
+                rollup = _fold(owner, task, run, fields)
                 wanted[rollup.key] = rollup
                 run = []
             run.append(entry)
-        rollup = _fold(owner, title, run, fields)
+        rollup = _fold(owner, task, run, fields)
         wanted[rollup.key] = rollup
     return wanted
 
 
-def _fold(owner: str, title: str, run: list[tuple[date, Row]], fields: ScheduleFields) -> Rollup:
+def _first_line(title: str) -> str:
+    return title.strip().splitlines()[0].strip() if title.strip() else ""
+
+
+def _fold(owner: str, task: str, run: list[tuple[date, Row]], fields: ScheduleFields) -> Rollup:
     spans = [span(week, effort_days(row, fields)) for week, row in run]
-    tasks = Counter(str(row.values[fields.task]) for _, row in run if row.values.get(fields.task))
-    latest_task = next((str(row.values[fields.task]) for _, row in reversed(run)
-                        if row.values.get(fields.task)), None)
-    best = max(tasks.values(), default=0)
-    task = latest_task if latest_task and tasks[latest_task] == best else (
-        tasks.most_common(1)[0][0] if tasks else None)
-    display = run[-1][1].title.strip().splitlines()[0].strip()
-    return Rollup(key=_key(owner, title, run[0][0]), title=display, owner=owner, task=task,
+    latest = _first_line(run[-1][1].title)
+    others = len({normalise(row.title) for _, row in run} - {normalise(latest)})
+    title = f"{latest} 외 {others}건" if others else latest
+    return Rollup(key=_key(owner, task, run[0][0]), title=title, owner=owner, task=task or None,
                   start=min(s for s, _ in spans), end=max(e for _, e in spans),
-                  body=_body(owner, run, fields))
+                  body=_body(owner, task, run, fields))
 
 
-def _body(owner: str, run: list[tuple[date, Row]], fields: ScheduleFields) -> str:
+def _body(owner: str, task: str, run: list[tuple[date, Row]], fields: ScheduleFields) -> str:
     efforts = [effort_days(row, fields) for _, row in run]
     total = sum(e for e in efforts if e is not None)
-    lines = [f"**{owner}** · 주간 카드 {len(run)}장 · 소요 {total:g}일", ""]
-    for (week, row), effort in sorted(zip(run, efforts), key=lambda pair: pair[0][0], reverse=True):
-        first_line = row.title.strip().splitlines()[0].strip()
-        lines.append(f"- {week.isoformat()} 주 · {'소요 미입력' if effort is None else f'{effort:g}일'} · {first_line}")
-    lines += ["", "봇이 같은 제목의 주간 카드를 묶어 만든 막대입니다. 주간 카드를 고치면 10분 안에 따라 바뀝니다."]
+    weeks: dict[date, list[tuple[Row, float | None]]] = {}
+    for (week, row), effort in zip(run, efforts):
+        weeks.setdefault(week, []).append((row, effort))
+    lines = [f"**{owner}** · {task or '과제 미분류'}",
+             f"주간 카드 {len(run)}장 · {len(weeks)}주 · 소요 {total:g}일", ""]
+    for week in sorted(weeks, reverse=True):
+        known = [e for _, e in weeks[week] if e is not None]
+        lines.append(f"**{week.isoformat()} 주**" + (f" · {sum(known):g}일" if known else ""))
+        for row, effort in weeks[week]:
+            lines.append(f"- {_first_line(row.title)}" + ("" if effort is None else f" ({effort:g}일)"))
+        lines.append("")
+    lines.append("봇이 같은 사람·같은 과제의 주간 카드를 묶어 만든 막대입니다. 주간 카드를 고치면 10분 안에 따라 바뀝니다.")
     return "\n".join(lines)
 
 
