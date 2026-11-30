@@ -44,11 +44,25 @@ class RollupTest(unittest.TestCase):
 
     def test_existing_bar_is_stretched_not_recreated(self):
         first = plan(card("2026-11-13")).create[0]
-        bar = Row("bar", first.title, None, {F.imported: first.key, F.owner: "alice", F.task: first.task,
+        bar = Row("bar", first.title, None, {F.imported: first.marker, F.owner: "alice", F.task: first.task,
                                              F.start: first.start, F.end: first.end}, "draft")
         result = plan(bar, card("2026-11-13"), card("2026-11-20"))
         self.assertEqual(result.create, [])
-        self.assertEqual(result.update, [(bar, {F.end: "2026-11-16"})])
+        [(row, changes)] = result.update
+        self.assertEqual(changes[F.end], "2026-11-16")
+        self.assertIn("주간 카드 2장", changes["body"])
+        self.assertTrue(changes[F.imported].startswith(first.key + ":"))
+
+    def test_unchanged_bar_is_left_alone(self):
+        first = plan(card("2026-11-13")).create[0]
+        bar = Row("bar", first.title, None, {F.imported: first.marker, F.owner: "alice", F.task: first.task,
+                                             F.start: first.start, F.end: first.end}, "draft")
+        self.assertEqual(len(plan(bar, card("2026-11-13"))), 0)
+
+    def test_body_lists_weeks_newest_first(self):
+        body = plan(card("2026-11-13"), card("2026-11-20", effort="2일 · 40%")).create[0].body
+        self.assertIn("**alice** · 주간 카드 2장 · 소요 3일", body)
+        self.assertLess(body.index("2026-11-20 주 · 2일"), body.index("2026-11-13 주 · 1일"))
 
     def test_orphan_bar_is_removed(self):
         bar = Row("bar", "gone", None, {F.imported: MARKER + "0" * 16, F.owner: "alice"}, "draft")

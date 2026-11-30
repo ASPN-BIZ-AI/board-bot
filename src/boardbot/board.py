@@ -126,7 +126,7 @@ _UPDATE_DRAFT = _SET_DRAFT_ASSIGNEES  # UpdateProjectV2DraftIssueInput takes tit
 
 _ADD_DRAFT = """
 mutation($input: AddProjectV2DraftIssueInput!) {
-  addProjectV2DraftIssue(input: $input) { projectItem { id } }
+  addProjectV2DraftIssue(input: $input) { projectItem { id content { ... on DraftIssue { id } } } }
 }"""
 
 _DELETE_ITEM = """
@@ -264,12 +264,25 @@ class Board:
 
     # -- writing ---------------------------------------------------------
 
-    def add_draft(self, title: str, body: str = "") -> str:
-        data = self._client.execute(_ADD_DRAFT, input={"projectId": self.id, "title": title, "body": body})
-        return data["addProjectV2DraftIssue"]["projectItem"]["id"]
+    def add_draft(self, title: str, body: str = "", assignees: frozenset[str] = frozenset()) -> tuple[str, str]:
+        """Create a draft item; returns (item id, draft id)."""
+        data = self._client.execute(_ADD_DRAFT, input={
+            "projectId": self.id, "title": title, "body": body,
+            "assigneeIds": [self.user_id(login) for login in sorted(assignees)],
+        })
+        item = data["addProjectV2DraftIssue"]["projectItem"]
+        return item["id"], item["content"]["id"]
 
-    def rename_draft(self, draft_id: str, title: str) -> None:
-        self._client.execute(_UPDATE_DRAFT, input={"draftIssueId": draft_id, "title": title})
+    def update_draft(self, draft_id: str, *, title: str | None = None, body: str | None = None,
+                     assignees: frozenset[str] | None = None) -> None:
+        payload: dict = {"draftIssueId": draft_id}
+        if title is not None:
+            payload["title"] = title
+        if body is not None:
+            payload["body"] = body
+        if assignees is not None:
+            payload["assigneeIds"] = [self.user_id(login) for login in sorted(assignees)]
+        self._client.execute(_UPDATE_DRAFT, input=payload)
 
     def delete_item(self, item_id: str) -> None:
         self._client.execute(_DELETE_ITEM, input={"projectId": self.id, "itemId": item_id})

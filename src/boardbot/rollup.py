@@ -34,6 +34,12 @@ class Rollup:
     task: str | None
     start: str
     end: str
+    body: str = ""
+
+    @property
+    def marker(self) -> str:
+        """Key plus a short signature of the body, so content changes are cheap to spot."""
+        return f"{self.key}:{hashlib.sha1(self.body.encode()).hexdigest()[:8]}"
 
 
 @dataclass
@@ -44,6 +50,10 @@ class RollupPlan:
 
     def __len__(self) -> int:
         return len(self.create) + len(self.update) + len(self.delete)
+
+
+def marker_key(marker: str) -> str:
+    return ":".join(marker.split(":")[:2])
 
 
 def is_rollup(row: Row, fields: ScheduleFields) -> bool:
@@ -99,7 +109,19 @@ def _fold(owner: str, title: str, run: list[tuple[date, Row]], fields: ScheduleF
         tasks.most_common(1)[0][0] if tasks else None)
     display = run[-1][1].title.strip().splitlines()[0].strip()
     return Rollup(key=_key(owner, title, run[0][0]), title=display, owner=owner, task=task,
-                  start=min(s for s, _ in spans), end=max(e for _, e in spans))
+                  start=min(s for s, _ in spans), end=max(e for _, e in spans),
+                  body=_body(owner, run, fields))
+
+
+def _body(owner: str, run: list[tuple[date, Row]], fields: ScheduleFields) -> str:
+    efforts = [effort_days(row, fields) for _, row in run]
+    total = sum(e for e in efforts if e is not None)
+    lines = [f"**{owner}** · 주간 카드 {len(run)}장 · 소요 {total:g}일", ""]
+    for (week, row), effort in sorted(zip(run, efforts), key=lambda pair: pair[0][0], reverse=True):
+        first_line = row.title.strip().splitlines()[0].strip()
+        lines.append(f"- {week.isoformat()} 주 · {'-' if effort is None else f'{effort:g}일'} · {first_line}")
+    lines += ["", "봇이 같은 제목의 주간 카드를 묶어 만든 막대입니다. 주간 카드를 고치면 10분 안에 따라 바뀝니다."]
+    return "\n".join(lines)
 
 
 def plan_rollups(rows: Sequence[Row], *, lanes: Sequence[str], fields: ScheduleFields,
@@ -110,7 +132,8 @@ def plan_rollups(rows: Sequence[Row], *, lanes: Sequence[str], fields: ScheduleF
     for row in rows:
         if not is_rollup(row, fields):
             continue
-        key = str(row.values[fields.imported])
+        marker = str(row.values[fields.imported])
+        key = marker_key(marker)
         rollup = wanted.get(key)
         if rollup is None or key in seen:
             plan.delete.append(row)
@@ -119,6 +142,9 @@ def plan_rollups(rows: Sequence[Row], *, lanes: Sequence[str], fields: ScheduleF
         changes = {}
         if row.title != rollup.title:
             changes["title"] = rollup.title
+        if marker != rollup.marker:
+            changes["body"] = rollup.body
+            changes[fields.imported] = rollup.marker
         for name, value in ((fields.owner, rollup.owner), (fields.task, rollup.task),
                             (fields.start, rollup.start), (fields.end, rollup.end)):
             if value is not None and row.values.get(name) != value:
