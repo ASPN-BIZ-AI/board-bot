@@ -146,3 +146,12 @@ def _update_bar(board: Board, row, changes: dict[str, str], *, fields: ScheduleF
             board.set_text(row.id, name, value)
         else:
             board.set_date(row.id, name, value)
+
+
+def _apply(board: Board, update: Update, fields: ScheduleFields) -> None:
+    if update.field == fields.task:
+        board.set_single_select(update.item_id, update.field, update.value)
+    elif update.field == fields.days:
+        board.set_number(update.item_id, update.field, float(update.value))
+    else:
+        board.set_date(update.item_id, update.field, update.value)
