@@ -17,7 +17,7 @@ query($org: String!, $number: Int!) {
       fields(first: 100) {
         nodes {
           ... on ProjectV2FieldCommon { id name }
-          ... on ProjectV2SingleSelectField { options { id name description } }
+          ... on ProjectV2SingleSelectField { options { id name color description } }
         }
       }
     }
@@ -123,6 +123,13 @@ _FIELD_VALUE = """
 _SET_VALUE = _SET_SINGLE_SELECT
 
 _UPDATE_DRAFT = _SET_DRAFT_ASSIGNEES  # UpdateProjectV2DraftIssueInput takes title, body or assignees
+
+_UPDATE_FIELD = """
+mutation($input: UpdateProjectV2FieldInput!) {
+  updateProjectV2Field(input: $input) {
+    projectV2Field { ... on ProjectV2SingleSelectField { id options { id name color description } } }
+  }
+}"""
 
 _ADD_DRAFT = """
 mutation($input: AddProjectV2DraftIssueInput!) {
@@ -234,6 +241,19 @@ class Board:
             assignees=_logins(content["assignees"]),
             values=values,
         )
+
+    def add_options(self, field_name: str, new: list[tuple[str, str]]) -> None:
+        """Append options (name, colour) to a single-select field, keeping existing option ids."""
+        current = self._fields[field_name]
+        payload = [{"id": o["id"], "name": o["name"], "color": o.get("color") or "GRAY",
+                    "description": o.get("description") or ""} for o in current.get("options", [])]
+        payload += [{"name": name, "color": color, "description": ""} for name, color in new]
+        data = self._client.execute(_UPDATE_FIELD, input={"fieldId": current["id"], "singleSelectOptions": payload})
+        updated = data["updateProjectV2Field"]["projectV2Field"]
+        before = {o["id"] for o in current.get("options", [])}
+        if not before <= {o["id"] for o in updated["options"]}:
+            raise RuntimeError("option ids changed while adding options")
+        current["options"] = updated["options"]
 
     def options(self, field_name: str) -> list[tuple[str, str | None]]:
         return [(o["name"], o.get("description"))

@@ -39,6 +39,7 @@ class Settings:
     members: Mapping[str, Member]
     fields: Fields = field(default_factory=Fields)
     task_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    models_token: str | None = None
     notice_repository: str | None = None
     notice_assignee: str | None = None
     settle: timedelta = timedelta(minutes=2)
@@ -106,6 +107,7 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         project_number=project_number,
         members=parse_members(_require(env, "BOARD_MEMBERS")),
         task_aliases=parse_aliases(env.get("BOARD_TASK_KEYWORDS", "")),
+        models_token=env.get("MODELS_TOKEN") or None,
         notice_repository=env.get("BOARD_NOTICE_REPO") or None,
         notice_assignee=env.get("BOARD_NOTICE_ASSIGNEE") or None,
     )

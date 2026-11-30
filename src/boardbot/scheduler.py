@@ -10,6 +10,8 @@ from .board import Board
 from .client import GraphQLError, RateLimited
 from .config import Settings
 from .planner import LANE
+from .advisor import GitHubModelsAdvisor
+from .classify import classify
 from .rollup import Rollup, is_rollup, plan_rollups
 
 MASS_DELETE_FLOOR = 40     # weekly churn when the 26-week window moves is well below this
@@ -25,6 +27,8 @@ class ScheduleReport:
     tasked: int = 0
     measured: int = 0
     bars: int = 0
+    new_tasks: int = 0
+    sources: str = ""
     failed: int = 0
     deferred: int = 0
     skipped: bool = False
@@ -32,7 +36,8 @@ class ScheduleReport:
     def summary(self) -> str:
         if self.skipped:
             return "schedule skipped (fields missing)"
-        return (f"dates {self.dated}, tasks {self.tasked}, effort {self.measured}, bars {self.bars}, "
+        return (f"dates {self.dated}, tasks {self.tasked} ({self.sources or '-'}), new tasks {self.new_tasks}, "
+                f"effort {self.measured}, bars {self.bars}, "
                 f"failed {self.failed}, deferred {self.deferred}")
 
 
@@ -47,9 +52,11 @@ def sync_schedule(board: Board, settings: Settings, *, now: datetime,
     lanes = [name for name in board.field_names if is_week_lane(name, LANE)]
     wanted = [fields.owner, fields.start, fields.end, fields.task, fields.effort, fields.days, fields.imported, *lanes]
     rows = list(board.rows([n for n in wanted if n in names]))
-    updates = plan_schedule(rows,
-                            lanes=lanes, rules=task_rules(board.options(fields.task), settings.task_aliases),
-                            fields=fields, now=now, settle=settings.settle)
+    rules = task_rules(board.options(fields.task), settings.task_aliases)
+    guess = _classify(board, rows, rules=rules, fields=fields, settings=settings, now=now,
+                      dry_run=dry_run, report=report)
+    updates = plan_schedule(rows, lanes=lanes, rules=rules, fields=fields, now=now,
+                            settle=settings.settle, guess=guess)
 
     started = time.monotonic()
     for index, update in enumerate(updates):
@@ -85,6 +92,38 @@ def sync_schedule(board: Board, settings: Settings, *, now: datetime,
                       report=report, limit=settings.max_rollup_changes,
                       deadline=started + settings.time_budget)
     return report
+
+
+def _classify(board: Board, rows: list, *, rules, fields: ScheduleFields, settings: Settings,
+              now: datetime, dry_run: bool, report: ScheduleReport):
+    """Work out a task for every card that lacks one; may add new task options."""
+    def needs_task(row) -> bool:
+        return (bool(row.values.get(fields.owner)) and not row.values.get(fields.task)
+                and not is_rollup(row, fields)
+                and not (row.updated_at and now - row.updated_at < settings.settle))
+
+    titles = [row.title for row in rows if needs_task(row) and row.title.strip()]
+    if not titles:
+        return None
+    examples = [(row.title, str(row.values[fields.task])) for row in rows
+                if row.values.get(fields.task) and not is_rollup(row, fields)]
+    options = [name for name, _ in board.options(fields.task)]
+    advisor = GitHubModelsAdvisor(settings.models_token) if settings.models_token else None
+    outcome = classify(titles, rules=rules, options=options, examples=examples, advisor=advisor)
+    report.sources = ", ".join(f"{key} {value}" for key, value in sorted(outcome.source.items()))
+    if outcome.new:
+        log.info("adding %d new task option(s)", len(outcome.new))
+        if dry_run:
+            return outcome.tasks.get
+        try:
+            board.add_options(fields.task, [(task.name, task.color) for task in outcome.new])
+            report.new_tasks += len(outcome.new)
+        except (GraphQLError, RuntimeError) as exc:
+            log.error("could not add task options: %s", exc)
+            report.failed += 1
+            new_names = {task.name for task in outcome.new}
+            return lambda title: None if outcome.tasks.get(title) in new_names else outcome.tasks.get(title)
+    return outcome.tasks.get
 
 
 def _sync_rollups(board: Board, rows: list, *, lanes: list[str], fields: ScheduleFields, now: datetime,

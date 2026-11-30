@@ -20,7 +20,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Iterable, Mapping, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
 WEEK = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 EFFORT = re.compile(r"(\d+(?:\.\d+)?)\s*일")
@@ -140,7 +140,9 @@ def guess_task(title: str, rules: Sequence[TaskRule]) -> str | None:
 
 
 def plan_schedule(rows: Iterable[Row], *, lanes: Sequence[str], rules: Sequence[TaskRule],
-                  fields: ScheduleFields, now: datetime, settle: timedelta) -> list[Update]:
+                  fields: ScheduleFields, now: datetime, settle: timedelta,
+                  guess: Callable[[str], str | None] | None = None) -> list[Update]:
+    pick = guess or (lambda title: guess_task(title, rules))
     updates: list[Update] = []
     for row in rows:
         # Cards without an author are not weekly reports (older team items); leave them be.
@@ -162,6 +164,6 @@ def plan_schedule(rows: Iterable[Row], *, lanes: Sequence[str], rules: Sequence[
             # Imported cards keep the number they came with; only fill it when missing.
             if current is None or (current != days and not row.values.get(fields.imported)):
                 updates.append(Update(row.id, fields.days, f"{days:g}"))
-        if not row.values.get(fields.task) and (task := guess_task(row.title, rules)):
+        if not row.values.get(fields.task) and (task := pick(row.title)):
             updates.append(Update(row.id, fields.task, task))
     return updates
