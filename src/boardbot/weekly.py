@@ -250,7 +250,8 @@ def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), limit: in
         if not dry_run:
             board.create_single_select(archive, [{"name": w.label, "color": COLOR, "description": w.key}
                                                  for w in weeks])
-            board.create_view(archive, f"-no:{archive.replace(' ', '-')}")
+            template = board.view_field_ids(f"{year}년") or board.view_field_ids(f"{year + 1}년")
+            board.create_view(archive, f"-no:{archive.replace(' ', '-')}", visible=template)
             year_note = ""
             if half == HALVES[1]:
                 view = board.view(f"{year}년")

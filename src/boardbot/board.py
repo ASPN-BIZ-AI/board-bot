@@ -176,7 +176,8 @@ mutation($input: CreateProjectV2FieldInput!) {
 }"""
 
 _VIEWS = """
-query($id: ID!) { node(id: $id) { ... on ProjectV2 { views(first: 100) { nodes { id name } } } } }"""
+query($id: ID!) { node(id: $id) { ... on ProjectV2 { views(first: 100) { nodes { id name
+  fields(first: 50) { nodes { ... on ProjectV2FieldCommon { id } } } } } } } }"""
 
 _CREATE_VIEW = """
 mutation($input: CreateProjectV2ViewInput!) { createProjectV2View(input: $input) { projectV2View { id } } }"""
@@ -395,23 +396,34 @@ class Board:
         created = data["createProjectV2Field"]["projectV2Field"]
         self._fields[created["name"]] = created
 
-    def view(self, name: str) -> str | None:
+    def _view(self, name: str) -> dict | None:
         views = self._client.execute(_VIEWS, id=self.id)["node"]["views"]["nodes"]
-        return next((v["id"] for v in views if v and v["name"] == name), None)
+        return next((v for v in views if v and v["name"] == name), None)
 
-    def create_view(self, name: str, filter: str) -> str:
-        """Add a board view; a new view's filter is set with a follow-up update."""
+    def view(self, name: str) -> str | None:
+        found = self._view(name)
+        return found["id"] if found else None
+
+    def view_field_ids(self, name: str) -> list[str] | None:
+        found = self._view(name)
+        return [f["id"] for f in found["fields"]["nodes"] if f and f.get("id")] if found else None
+
+    def create_view(self, name: str, filter: str, visible: list[str] | None = None) -> str:
+        """Add a board view; a new view's filter and fields are set with a follow-up update."""
         view_id = self._client.execute(_CREATE_VIEW, input={
             "projectId": self.id, "name": name, "layout": "BOARD_LAYOUT"})["createProjectV2View"]["projectV2View"]["id"]
-        self.update_view(view_id, filter=filter)
+        self.update_view(view_id, filter=filter, visible=visible)
         return view_id
 
-    def update_view(self, view_id: str, *, name: str | None = None, filter: str | None = None) -> None:
+    def update_view(self, view_id: str, *, name: str | None = None, filter: str | None = None,
+                    visible: list[str] | None = None) -> None:
         payload: dict = {"viewId": view_id}
         if name is not None:
             payload["name"] = name
         if filter is not None:
             payload["filter"] = filter
+        if visible:
+            payload["configuration"] = {"visibleFieldIds": visible}
         self._client.execute(_UPDATE_VIEW, input=payload)
 
     def clear_value(self, item_id: str, field_name: str) -> None:
