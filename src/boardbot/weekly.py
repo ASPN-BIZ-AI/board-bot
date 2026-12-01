@@ -21,6 +21,7 @@ Rules:
 from __future__ import annotations
 
 import logging
+import time as clock
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Callable, Iterable
@@ -163,7 +164,10 @@ def plan_changes(rows: Iterable, *, fields: WeekFields, mirrors: list[str],
 
 
 def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), limit: int = 400,
-               dry_run: bool = True, fields: WeekFields = WeekFields()) -> WeeklyReport:
+               budget: float = 120.0, dry_run: bool = True,
+               fields: WeekFields = WeekFields()) -> WeeklyReport:
+    """Sync the mirrors; stops after ``budget`` seconds of card updates and leaves the rest
+    for the next run."""
     report = WeeklyReport()
     names = set(board.field_names)
     mirrors = [m for m in fields.mirrors if m.name in names]
@@ -193,7 +197,11 @@ def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), limit: in
     if len(changes) > limit:
         report.deferred = len(changes) - limit
         changes = changes[:limit]
-    for change in changes:
+    deadline = clock.monotonic() + budget
+    for done, change in enumerate(changes):
+        if clock.monotonic() > deadline:
+            report.deferred += len(changes) - done
+            break
         values = []
         if change.week:
             if change.week not in iterations:
