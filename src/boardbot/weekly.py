@@ -45,6 +45,7 @@ OPENS_AT = time(6, 0)          # local time on the report day when next week's c
 COLOR = "GRAY"
 MAX_OPTIONS = 50
 MAX_FIELDS = 50                # GitHub's per-project field limit
+BATCH = 10                     # cards per request
 FIELD_HEADROOM = 1             # keep room for a person to add a field by hand
 ARCHIVE = re.compile(r"^(\d{4}) (상반기|하반기)$")
 HALVES = ("상반기", "하반기")
@@ -222,7 +223,7 @@ def plan_changes(rows: Iterable, *, fields: WeekFields, mirrors: list[str],
 
 
 def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), limit: int = 400,
-               budget: float = 120.0, dry_run: bool = True, notify: Callable[[str, str], None] | None = None,
+               budget: float = 240.0, dry_run: bool = True, notify: Callable[[str, str], None] | None = None,
                fields: WeekFields = WeekFields()) -> WeeklyReport:
     """Sync the mirrors; stops after ``budget`` seconds of card updates and leaves the rest
     for the next run."""
@@ -293,9 +294,10 @@ def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), limit: in
         report.deferred = len(changes) - limit
         changes = changes[:limit]
     deadline = clock.monotonic() + budget
+    batch: list[tuple[Change, list]] = []
     for done, change in enumerate(changes):
         if clock.monotonic() > deadline:
-            report.deferred += len(changes) - done
+            report.deferred += len(changes) - done + len(batch)
             break
         values = []
         if change.week:
@@ -307,21 +309,36 @@ def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), limit: in
         values += [(m, board.option_value(m, labels[key])) for m, key in change.set]
         if change.memo:
             values.append((fields.memo, {"text": change.memo}))
-        if dry_run:
-            report.moved += 1
-            continue
-        try:
-            board.set_values(change.item_id, values)
+        batch.append((change, values))
+        if len(batch) >= BATCH or done == len(changes) - 1:
+            if not _flush(board, batch, report, dry_run):
+                report.deferred += len(changes) - done - 1
+                break
+            batch = []
+    else:
+        if batch:
+            _flush(board, batch, report, dry_run)
+    return report
+
+
+def _flush(board, batch: list, report: WeeklyReport, dry_run: bool) -> bool:
+    """Write a batch of card changes; returns False when rate limited."""
+    if dry_run:
+        report.moved += len(batch)
+        return True
+    try:
+        board.set_values_many([(change.item_id, values) for change, values in batch if values])
+        for change, _ in batch:
             for mirror in change.clear:
                 board.clear_value(change.item_id, mirror)
-            report.moved += 1
-        except RateLimited:
-            report.deferred += 1
-            break
-        except GraphQLError as exc:  # keep going; the next run retries
-            log.error("week sync failed for one card: %s", exc)
-            report.failed += 1
-    return report
+        report.moved += len(batch)
+    except RateLimited:
+        report.deferred += len(batch)
+        return False
+    except GraphQLError as exc:  # the next run retries these cards
+        log.error("week sync failed for %d card(s): %s", len(batch), exc)
+        report.failed += len(batch)
+    return True
 
 
 def _refresh(board, name: str, weeks: list[Week], dry_run: bool) -> int:

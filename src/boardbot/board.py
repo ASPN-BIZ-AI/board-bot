@@ -442,6 +442,21 @@ class Board:
         self._client.execute("mutation(" + ", ".join(definitions) + ") { " + " ".join(operations) + " }",
                              **variables)
 
+    def set_values_many(self, updates: list[tuple[str, list[tuple[str, dict]]]]) -> None:
+        """Set field values on several items in a single request: [(item id, [(field, value)])]."""
+        definitions, operations, variables = [], [], {}
+        index = 0
+        for item_id, values in updates:
+            for field_name, value in values:
+                variables[f"v{index}"] = {"projectId": self.id, "itemId": item_id,
+                                          "fieldId": self._fields[field_name]["id"], "value": value}
+                definitions.append(f"$v{index}: UpdateProjectV2ItemFieldValueInput!")
+                operations.append(f"f{index}: updateProjectV2ItemFieldValue(input: $v{index}) {{ projectV2Item {{ id }} }}")
+                index += 1
+        if operations:
+            self._client.execute("mutation(" + ", ".join(definitions) + ") { " + " ".join(operations) + " }",
+                                 **variables)
+
     def option_value(self, field_name: str, option: str) -> dict:
         return {"singleSelectOptionId": self.option_id(field_name, option)}
 
