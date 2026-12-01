@@ -18,8 +18,8 @@ def kst(*args):
 
 
 def row(item="i", **values):
-    named = {F.week: values.pop("week", None), F.column: values.pop("column", None),
-             F.memo: values.pop("memo", None)}
+    named = {F.week: values.pop("week", None), "주간": values.pop("column", None),
+             "연간": values.pop("year", None), F.memo: values.pop("memo", None)}
     return Row(item, "card", None, {k: v for k, v in named.items() if v}, "c")
 
 
@@ -69,37 +69,44 @@ class OptionsTest(unittest.TestCase):
 
 
 class ChangesTest(unittest.TestCase):
-    keys = {"2026-12-09": "2026-12-11", "2026-12-04": "2026-12-04", "2026-11-27": "2026-11-27"}
-    shown = set(keys.values())
+    keys = {"2026-12-09": "2026-12-11", "2026-12-04": "2026-12-04", "2026-11-27": "2026-11-27",
+            "2026-06-05": "2026-06-05"}
+    shown = {"주간": {"2026-12-11", "2026-12-04", "2026-11-27"},
+             "연간": {"2026-12-11", "2026-12-04", "2026-11-27", "2026-06-05"}}
 
     def plan(self, *rows):
-        return plan_changes(rows, fields=F, keys_by_label=self.keys, shown=self.shown)
+        return plan_changes(rows, fields=F, mirrors=["주간", "연간"], keys_by_label=self.keys, shown=self.shown)
 
-    def test_week_fills_column(self):
+    def test_week_fills_mirrors(self):
         self.assertEqual(self.plan(row(week="2026-12-04")),
-                         [Change("i", column="2026-12-04", memo="2026-12-04")])
+                         [Change("i", set=(("주간", "2026-12-04"), ("연간", "2026-12-04")), memo="2026-12-04")])
+
+    def test_older_week_fills_year_only(self):
+        self.assertEqual(self.plan(row(week="2026-06-05")),
+                         [Change("i", set=(("연간", "2026-06-05"),), memo="2026-06-05")])
 
     def test_card_added_under_column_gets_week(self):
         self.assertEqual(self.plan(row(column="2026-12-09")),
-                         [Change("i", week="2026-12-11", memo="2026-12-11")])
+                         [Change("i", week="2026-12-11", set=(("연간", "2026-12-11"),), memo="2026-12-11")])
 
-    def test_dragged_column_moves_week(self):
-        self.assertEqual(self.plan(row(week="2026-12-04", column="2026-11-27", memo="2026-12-04")),
-                         [Change("i", week="2026-11-27", memo="2026-11-27")])
+    def test_dragged_column_moves_week_and_year(self):
+        self.assertEqual(self.plan(row(week="2026-12-04", column="2026-11-27", year="2026-12-04", memo="2026-12-04")),
+                         [Change("i", week="2026-11-27", set=(("연간", "2026-11-27"),), memo="2026-11-27")])
 
-    def test_changed_week_moves_column(self):
-        self.assertEqual(self.plan(row(week="2026-11-27", column="2026-12-04", memo="2026-12-04")),
-                         [Change("i", column="2026-11-27", memo="2026-11-27")])
+    def test_dragged_year_to_old_week_clears_column(self):
+        self.assertEqual(self.plan(row(week="2026-12-04", column="2026-12-04", year="2026-06-05", memo="2026-12-04")),
+                         [Change("i", week="2026-06-05", clear=("주간",), memo="2026-06-05")])
 
-    def test_week_moved_out_of_window_clears_column(self):
-        self.assertEqual(self.plan(row(week="2026-06-05", column="2026-12-04", memo="2026-12-04")),
-                         [Change("i", clear_column=True, memo="2026-06-05")])
+    def test_changed_week_moves_mirrors(self):
+        self.assertEqual(self.plan(row(week="2026-11-27", column="2026-12-04", year="2026-12-04", memo="2026-12-04")),
+                         [Change("i", set=(("주간", "2026-11-27"), ("연간", "2026-11-27")), memo="2026-11-27")])
 
-    def test_old_cards_left_alone(self):
-        self.assertEqual(self.plan(row(week="2026-06-05"), row()), [])
+    def test_cards_outside_every_window_left_alone(self):
+        self.assertEqual(self.plan(row(week="2025-10-03"), row()), [])
 
     def test_in_line_needs_nothing(self):
-        self.assertEqual(self.plan(row(week="2026-12-04", column="2026-12-04", memo="2026-12-04")), [])
+        self.assertEqual(self.plan(row(week="2026-12-04", column="2026-12-04", year="2026-12-04",
+                                       memo="2026-12-04")), [])
 
 
 if __name__ == "__main__":

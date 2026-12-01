@@ -1,16 +1,22 @@
 """Rolling week columns, newest first.
 
 The iteration field (``주차``) is the record of which week a card belongs to, but a
-board grouped by an iteration always lists weeks oldest first. A small single-select
-field (``주간``) mirrors the most recent weeks with the newest option first, so the
-weekly board can show the current week on the left.
+board grouped by an iteration always lists weeks oldest first, and a single-select
+field holds at most 50 options. So single-select "mirror" fields each show a rolling
+window of recent weeks with the newest option first:
+
+* ``주간`` – this week, next week and four weeks back (the weekly board);
+* ``연간`` – roughly the last year (the year board, filtered to that year).
+
+Rules:
 
 * Options are labelled with the week's report day: Friday, or the last working day
   before it when Friday is a holiday or a day off. Each option's description holds
   the week key (the Friday, ISO date), so a label may change without losing the week.
-* Next week's option appears on the morning of this week's report day.
-* A hidden text field remembers the week last synced for each card; whichever of the
-  two week fields moved since then wins, and the other is brought in line.
+* Next week's option appears at 06:00 (KST) on this week's report day.
+* A hidden text field remembers the week last synced for each card. Whichever field
+  moved since then (a mirror first, then ``주차``) wins and the others follow; a week
+  outside a mirror's window leaves that mirror empty.
 """
 from __future__ import annotations
 
@@ -26,13 +32,20 @@ log = logging.getLogger(__name__)
 LOCAL = timezone(timedelta(hours=9))
 OPENS_AT = time(6, 0)          # local time on the report day when next week's column appears
 COLOR = "GRAY"
+MAX_OPTIONS = 50
+
+
+@dataclass(frozen=True)
+class Mirror:
+    name: str
+    past: int                  # weeks kept before this week
 
 
 @dataclass(frozen=True)
 class WeekFields:
-    week: str = "주차"          # iteration field (the record)
-    column: str = "주간"        # single-select mirror, newest first
-    memo: str = "주간 동기"     # hidden text field: week key last synced
+    week: str = "주차"                          # iteration field (the record)
+    memo: str = "주간 동기"                     # hidden text field: week key last synced
+    mirrors: tuple[Mirror, ...] = (Mirror("주간", 4), Mirror("연간", 47))
 
 
 @dataclass(frozen=True)
@@ -44,25 +57,24 @@ class Week:
 @dataclass(frozen=True)
 class Change:
     item_id: str
-    week: str | None = None          # new 주차 key
-    column: str | None = None        # new 주간 key
-    clear_column: bool = False
+    week: str | None = None                       # new 주차 key
+    set: tuple[tuple[str, str], ...] = ()         # (mirror, week key)
+    clear: tuple[str, ...] = ()                   # mirrors to empty
     memo: str | None = None
 
 
 @dataclass
 class WeeklyReport:
-    options: bool = False
+    options: int = 0
     moved: int = 0
     failed: int = 0
     deferred: int = 0
     skipped: bool = False
-    notes: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
         if self.skipped:
             return "weeks skipped (fields missing)"
-        return (f"weeks: columns {'updated' if self.options else 'unchanged'}, cards {self.moved}, "
+        return (f"weeks: columns updated {self.options}, cards {self.moved}, "
                 f"failed {self.failed}, deferred {self.deferred}")
 
 
@@ -104,7 +116,7 @@ def window(now: datetime, past: int, closed: Callable[[date], bool]) -> list[Wee
 
 
 def desired_options(weeks: list[Week], current: list[dict]) -> list[dict] | None:
-    """Option payload for the column field, or None when nothing needs to change.
+    """Option payload for a mirror field, or None when nothing needs to change.
     Existing options keep their id when their week key (description) matches."""
     by_key = {(o.get("description") or "").strip(): o for o in current}
     payload = []
@@ -120,55 +132,64 @@ def desired_options(weeks: list[Week], current: list[dict]) -> list[dict] | None
     return None if unchanged else payload
 
 
-def plan_changes(rows: Iterable, *, fields: WeekFields, keys_by_label: dict[str, str],
-                 shown: set[str]) -> list[Change]:
-    """Bring 주차 and 주간 in line for every card that has either."""
+def plan_changes(rows: Iterable, *, fields: WeekFields, mirrors: list[str],
+                 keys_by_label: dict[str, str], shown: dict[str, set[str]]) -> list[Change]:
+    """Bring 주차 and every mirror in line for each card that has any of them."""
     changes = []
     for row in rows:
         values = row.values
         week = values.get(fields.week)
-        label = values.get(fields.column)
-        column = keys_by_label.get(label) if label else None
         memo = values.get(fields.memo) or None
-        if not week and not column:
+        current = {m: keys_by_label.get(values.get(m)) if values.get(m) else None for m in mirrors}
+        if not week and not any(current.values()):
             continue
-        target = column if column and column != memo else week
+        moved = [key for key in current.values() if key and key != memo]
+        target = moved[0] if moved else week
         if not target:
             continue
-        if target not in shown and not label:
-            continue          # older week with no column to keep in line: nothing to remember
+        to_set = tuple((m, target) for m in mirrors if target in shown[m] and current[m] != target)
+        to_clear = tuple(m for m in mirrors if target not in shown[m] and values.get(m))
+        tracked = any(target in shown[m] for m in mirrors)
         change = Change(
             row.id,
             week=target if target != week else None,
-            column=target if target in shown and target != column else None,
-            clear_column=bool(label) and target not in shown,
-            memo=target if target != memo else None,
+            set=to_set,
+            clear=to_clear,
+            memo=target if tracked and target != memo else None,
         )
-        if change.week or change.column or change.clear_column or change.memo:
+        if change.week or change.set or change.clear or change.memo:
             changes.append(change)
     return changes
 
 
-def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), past: int = 8,
-               limit: int = 300, dry_run: bool = True, fields: WeekFields = WeekFields()) -> WeeklyReport:
+def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), limit: int = 400,
+               dry_run: bool = True, fields: WeekFields = WeekFields()) -> WeeklyReport:
     report = WeeklyReport()
-    if not {fields.week, fields.column, fields.memo} <= set(board.field_names):
+    names = set(board.field_names)
+    mirrors = [m for m in fields.mirrors if m.name in names]
+    if not mirrors or not {fields.week, fields.memo} <= names:
         report.skipped = True
         return report
 
-    weeks = window(now, past, closed_days(days_off))
-    payload = desired_options(weeks, board.field(fields.column).get("options", []))
-    if payload is not None:
-        report.options = True
-        log.info("week columns: %s", ", ".join(w.label for w in weeks))
-        if not dry_run:
-            board.replace_options(fields.column, payload)
+    closed = closed_days(days_off)
+    labels: dict[str, str] = {}
+    shown: dict[str, set[str]] = {}
+    for mirror in mirrors:
+        weeks = window(now, mirror.past, closed)[:MAX_OPTIONS]
+        labels.update((w.key, w.label) for w in weeks)
+        shown[mirror.name] = {w.key for w in weeks}
+        payload = desired_options(weeks, board.field(mirror.name).get("options", []))
+        if payload is not None:
+            report.options += 1
+            log.info("%s columns: %s .. %s (%d)", mirror.name, weeks[0].label, weeks[-1].label, len(weeks))
+            if not dry_run:
+                board.replace_options(mirror.name, payload)
 
-    labels = {w.key: w.label for w in weeks}
-    keys_by_label = {w.label: w.key for w in weeks}
-    rows = list(board.rows([fields.week, fields.column, fields.memo]))
+    names_needed = [fields.week, fields.memo, *(m.name for m in mirrors)]
+    keys_by_label = {label: key for key, label in labels.items()}
     iterations = board.iterations(fields.week)
-    changes = plan_changes(rows, fields=fields, keys_by_label=keys_by_label, shown=set(labels))
+    changes = plan_changes(board.rows(names_needed), fields=fields, mirrors=[m.name for m in mirrors],
+                           keys_by_label=keys_by_label, shown=shown)
     if len(changes) > limit:
         report.deferred = len(changes) - limit
         changes = changes[:limit]
@@ -176,12 +197,11 @@ def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), past: int
         values = []
         if change.week:
             if change.week not in iterations:
-                report.notes.append(f"no 주차 iteration for {change.week}")
+                log.error("no %s iteration for %s", fields.week, change.week)
                 report.failed += 1
                 continue
             values.append((fields.week, {"iterationId": iterations[change.week]}))
-        if change.column:
-            values.append((fields.column, board.option_value(fields.column, labels[change.column])))
+        values += [(m, board.option_value(m, labels[key])) for m, key in change.set]
         if change.memo:
             values.append((fields.memo, {"text": change.memo}))
         if dry_run:
@@ -189,8 +209,8 @@ def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), past: int
             continue
         try:
             board.set_values(change.item_id, values)
-            if change.clear_column:
-                board.clear_value(change.item_id, fields.column)
+            for mirror in change.clear:
+                board.clear_value(change.item_id, mirror)
             report.moved += 1
         except RateLimited:
             report.deferred += 1
