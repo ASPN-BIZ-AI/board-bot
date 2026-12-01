@@ -108,7 +108,7 @@ query($id: ID!, $after: String) {
           type
           content {
             ... on DraftIssue { id title updatedAt }
-            ... on Issue { id title updatedAt closed }
+            ... on Issue { id title updatedAt closed repository { name } }
           }
           %s
         }
@@ -317,7 +317,8 @@ class Board:
                         values[name] = found
                 yield Row(node["id"], content.get("title") or "",
                           _parse_time(content.get("updatedAt")), values, content.get("id") or "",
-                          kind=node.get("type") or "", closed=bool(content.get("closed")))
+                          kind=node.get("type") or "", closed=bool(content.get("closed")),
+                          repository=(content.get("repository") or {}).get("name", ""))
             if not page["pageInfo"]["hasNextPage"]:
                 return
             cursor = page["pageInfo"]["endCursor"]

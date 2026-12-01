@@ -107,11 +107,20 @@ class BarIssueTest(unittest.TestCase):
 
     def test_finished_bar_issue_is_closed_and_removed(self):
         bar = Row("bar", "old", None, {F.imported: "wbs:00000000000000aa:00000000", F.owner: "alice"},
-                  "bar-issue", kind="ISSUE", closed=False)
+                  "bar-issue", kind="ISSUE", closed=False, repository="bars")
+        s = settings()
         board = FakeBoard([self.card(), bar])
-        sync_schedule(board, settings(), now=NOW, dry_run=False)
+        sync_schedule(board, type(s)(**{**s.__dict__, "bars_repository": "bars"}), now=NOW, dry_run=False)
         self.assertIn(("close_issue", "bar-issue"), board.calls)
         self.assertIn(("delete_item", "bar"), board.calls)
+
+    def test_marked_issue_outside_bars_repository_is_not_closed(self):
+        stray = Row("bar", "old", None, {F.imported: "wbs:00000000000000aa:00000000", F.owner: "alice"},
+                    "other-issue", kind="ISSUE", closed=False, repository="team-a")
+        s = settings()
+        board = FakeBoard([self.card(), stray])
+        sync_schedule(board, type(s)(**{**s.__dict__, "bars_repository": "bars"}), now=NOW, dry_run=False)
+        self.assertNotIn(("close_issue", "other-issue"), board.calls)
 
 
 class SafetyTest(unittest.TestCase):

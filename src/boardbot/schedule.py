@@ -53,6 +53,7 @@ class Row:
     content_id: str = ""
     kind: str = ""        # DRAFT_ISSUE or ISSUE
     closed: bool = False
+    repository: str = ""  # an issue's repository
 
 
 @dataclass(frozen=True)
@@ -149,7 +150,9 @@ def guess_task(title: str, rules: Sequence[TaskRule]) -> str | None:
 
 def plan_schedule(rows: Iterable[Row], *, lanes: Sequence[str], rules: Sequence[TaskRule],
                   fields: ScheduleFields, now: datetime, settle: timedelta,
-                  guess: Callable[[str], str | None] | None = None) -> list[Update]:
+                  guess: Callable[[str], str | None] | None = None,
+                  closable: frozenset[str] | None = None) -> list[Update]:
+    """``closable``: repositories whose weekly-card issues may be closed (None: any)."""
     pick = guess or (lambda title: guess_task(title, rules))
     updates: list[Update] = []
     this_monday = now.date() - timedelta(days=now.date().weekday())
@@ -165,7 +168,8 @@ def plan_schedule(rows: Iterable[Row], *, lanes: Sequence[str], rules: Sequence[
             start, end = span(week, effort_days(row, fields))
             if row.values.get(fields.start) != start or row.values.get(fields.end) != end:
                 updates.append(Update(row.id, DATES, f"{start} {end}", row.content_id))
-            if not row.closed and week - timedelta(days=week.weekday()) < this_monday:
+            if (not row.closed and week - timedelta(days=week.weekday()) < this_monday
+                    and (closable is None or row.repository in closable)):
                 updates.append(Update(row.id, CLOSE, "", row.content_id))
         label = row.values.get(fields.effort)
         if isinstance(label, str) and (match := EFFORT.search(label)):

@@ -138,6 +138,14 @@ class PlanTest(unittest.TestCase):
         current = {**done, "alice 2026": "2026-12-04", FIELDS.start: "2026-11-30", FIELDS.end: "2026-12-04"}
         self.assertEqual(plan(row(closed=False, **current)), [])
 
+    def test_only_member_repositories_are_closed(self):
+        done = {"alice 2026": "2026-11-27", FIELDS.task: "x", FIELDS.start: "2026-11-23", FIELDS.end: "2026-11-27"}
+        card = Row("item", "card", NOW - timedelta(hours=1), {FIELDS.owner: "alice", **done}, "issue",
+                   kind="ISSUE", closed=False, repository="elsewhere")
+        updates = plan_schedule([card], lanes=LANES, rules=RULES, fields=FIELDS, now=NOW,
+                                settle=timedelta(minutes=2), closable=frozenset({"team-a"}))
+        self.assertEqual(updates, [])
+
     def test_effort_number_follows_label(self):
         updates = plan(row(**{FIELDS.effort: "1.5일 · 30%", FIELDS.days: 1.0, FIELDS.task: "x"}))
         self.assertEqual(updates, [Update("item", FIELDS.days, "1.5")])

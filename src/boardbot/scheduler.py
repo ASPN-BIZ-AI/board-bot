@@ -57,7 +57,8 @@ def sync_schedule(board: Board, settings: Settings, *, now: datetime,
     guess, moves = _classify(board, rows, rules=rules, fields=fields, settings=settings, now=now,
                              dry_run=dry_run, report=report)
     updates = plan_schedule(rows, lanes=lanes, rules=rules, fields=fields, now=now,
-                            settle=settings.settle, guess=guess) + moves
+                            settle=settings.settle, guess=guess,
+                            closable=frozenset(m.repository for m in settings.members.values())) + moves
 
     started = time.monotonic()
     for index, update in enumerate(updates):
@@ -169,7 +170,7 @@ def _sync_rollups(board: Board, rows: list, *, lanes: list[str], fields: Schedul
             continue
         try:
             if kind == "delete":
-                _delete_bar(board, payload)
+                _delete_bar(board, payload, repository)
             elif kind == "update":
                 _update_bar(board, *payload, fields=fields, logins=logins)
             else:
@@ -235,9 +236,10 @@ def _update_bar(board: Board, row, changes: dict[str, str], *, fields: ScheduleF
             board.set_text(row.id, name, value)
 
 
-def _delete_bar(board: Board, row) -> None:
+def _delete_bar(board: Board, row, repository: str | None) -> None:
     # Issues cannot be deleted with a project token; a finished bar is closed and taken off the board.
-    if row.kind == "ISSUE" and not row.closed:
+    # Only issues in the bars repository are closed: the marker is an editable field.
+    if row.kind == "ISSUE" and not row.closed and repository and row.repository == repository:
         board.close_issue(row.content_id)
     board.delete_item(row.id)
 
