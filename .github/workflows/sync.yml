@@ -41,6 +41,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install dependencies
+        run: pip install --disable-pip-version-check -q -r requirements.txt
       - name: Sync board
         run: python -m boardbot --apply
         env:
@@ -54,6 +56,7 @@ jobs:
           BOARD_NOTICE_ASSIGNEE: ${{ vars.BOARD_NOTICE_ASSIGNEE }}
           BOARD_BACKFILL_LIMIT: ${{ vars.BOARD_BACKFILL_LIMIT }}
           BOARD_BARS_REPO: ${{ vars.BOARD_BARS_REPO }}
+          BOARD_DAYS_OFF: ${{ vars.BOARD_DAYS_OFF }}
 
   next:
     needs: sync

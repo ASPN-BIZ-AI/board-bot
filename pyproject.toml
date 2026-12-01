@@ -7,7 +7,7 @@ name = "boardbot"
 version = "1.0.0"
 description = "Housekeeping for a GitHub Projects weekly work board"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["holidays==0.109"]
 
 [project.scripts]
 boardbot = "boardbot.__main__:main"

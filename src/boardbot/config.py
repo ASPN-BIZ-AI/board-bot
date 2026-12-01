@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Mapping
 
 
@@ -51,6 +51,8 @@ class Settings:
     backfill_limit: int = 0
     # Repository that holds the roadmap bars as issues; unset keeps bars as drafts.
     bars_repository: str | None = None
+    # Company days off on top of weekends and public holidays (week columns use the last working day).
+    days_off: tuple[date, ...] = ()
 
 
 def parse_members(raw: str) -> dict[str, Member]:
@@ -115,7 +117,19 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         notice_assignee=env.get("BOARD_NOTICE_ASSIGNEE") or None,
         backfill_limit=_int(env, "BOARD_BACKFILL_LIMIT"),
         bars_repository=env.get("BOARD_BARS_REPO") or None,
+        days_off=parse_days(env.get("BOARD_DAYS_OFF", "")),
     )
+
+
+def parse_days(raw: str) -> tuple[date, ...]:
+    """Parse ISO dates separated by commas, spaces or new lines."""
+    days = []
+    for token in raw.replace(",", " ").split():
+        try:
+            days.append(date.fromisoformat(token))
+        except ValueError:
+            raise ConfigError(f"BOARD_DAYS_OFF has an invalid date: {token!r}") from None
+    return tuple(sorted(set(days)))
 
 
 def _int(env: Mapping[str, str], name: str) -> int:

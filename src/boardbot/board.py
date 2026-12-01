@@ -18,6 +18,9 @@ query($org: String!, $number: Int!) {
         nodes {
           ... on ProjectV2FieldCommon { id name }
           ... on ProjectV2SingleSelectField { options { id name color description } }
+          ... on ProjectV2IterationField {
+            configuration { iterations { id title } completedIterations { id title } }
+          }
         }
       }
     }
@@ -165,6 +168,11 @@ mutation($input: AddProjectV2DraftIssueInput!) {
   addProjectV2DraftIssue(input: $input) { projectItem { id content { ... on DraftIssue { id } } } }
 }"""
 
+_CLEAR_VALUE = """
+mutation($input: ClearProjectV2ItemFieldValueInput!) {
+  clearProjectV2ItemFieldValue(input: $input) { projectV2Item { id } }
+}"""
+
 _DELETE_ITEM = """
 mutation($input: DeleteProjectV2ItemInput!) {
   deleteProjectV2Item(input: $input) { deletedItemId }
@@ -219,6 +227,15 @@ class Board:
     @property
     def field_names(self) -> list[str]:
         return list(self._fields)
+
+    def field(self, name: str) -> dict:
+        return self._fields.get(name, {})
+
+    def iterations(self, field_name: str) -> dict[str, str]:
+        """Iteration id by title, past and upcoming."""
+        config = self._fields.get(field_name, {}).get("configuration") or {}
+        return {it["title"]: it["id"]
+                for it in (config.get("iterations") or []) + (config.get("completedIterations") or [])}
 
     def option_id(self, field_name: str, option: str) -> str | None:
         options = self._fields.get(field_name, {}).get("options", [])
@@ -292,6 +309,17 @@ class Board:
             raise RuntimeError("option ids changed while adding options")
         current["options"] = updated["options"]
 
+    def replace_options(self, field_name: str, payload: list[dict]) -> None:
+        """Set a single-select field's options in order. Entries with an ``id`` keep it (and the
+        values that use it); options left out are removed, clearing them from cards."""
+        current = self._fields[field_name]
+        data = self._client.execute(_UPDATE_FIELD, input={"fieldId": current["id"], "singleSelectOptions": payload})
+        updated = data["updateProjectV2Field"]["projectV2Field"]
+        kept = {p["id"] for p in payload if p.get("id")}
+        if not kept <= {o["id"] for o in updated["options"]}:
+            raise RuntimeError("option ids changed while replacing options")
+        current["options"] = updated["options"]
+
     def options(self, field_name: str) -> list[tuple[str, str | None]]:
         return [(o["name"], o.get("description"))
                 for o in self._fields.get(field_name, {}).get("options", [])]
@@ -344,6 +372,10 @@ class Board:
         if assignees is not None:
             payload["assigneeIds"] = [self.user_id(login) for login in sorted(assignees)]
         self._client.execute(_UPDATE_DRAFT, input=payload)
+
+    def clear_value(self, item_id: str, field_name: str) -> None:
+        self._client.execute(_CLEAR_VALUE, input={
+            "projectId": self.id, "itemId": item_id, "fieldId": self._fields[field_name]["id"]})
 
     def delete_item(self, item_id: str) -> None:
         self._client.execute(_DELETE_ITEM, input={"projectId": self.id, "itemId": item_id})
