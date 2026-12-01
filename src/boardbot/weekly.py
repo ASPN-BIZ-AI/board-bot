@@ -44,7 +44,7 @@ OPENS_AT = time(6, 0)          # local time on the report day when next week's c
 COLOR = "GRAY"
 MAX_OPTIONS = 50
 MAX_FIELDS = 50                # GitHub's per-project field limit
-FIELD_HEADROOM = 2             # keep room for a person to add a field by hand
+FIELD_HEADROOM = 1             # keep room for a person to add a field by hand
 ARCHIVE = re.compile(r"^(\d{4}) (상반기|하반기)$")
 HALVES = ("상반기", "하반기")
 
