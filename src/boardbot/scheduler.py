@@ -10,7 +10,7 @@ from .board import Board
 from .client import GraphQLError, RateLimited
 from .config import Settings
 from .planner import LANE
-from .classify import classify
+from .classify import classify, fallback_task
 from .rollup import Rollup, is_rollup, plan_rollups
 
 MASS_DELETE_FLOOR = 40     # weekly churn when the 26-week window moves is well below this
@@ -52,10 +52,10 @@ def sync_schedule(board: Board, settings: Settings, *, now: datetime,
     wanted = [fields.owner, fields.start, fields.end, fields.task, fields.effort, fields.days, fields.imported, *lanes]
     rows = list(board.rows([n for n in wanted if n in names]))
     rules = task_rules(board.options(fields.task), settings.task_aliases)
-    guess = _classify(board, rows, rules=rules, fields=fields, settings=settings, now=now,
-                      dry_run=dry_run, report=report)
+    guess, moves = _classify(board, rows, rules=rules, fields=fields, settings=settings, now=now,
+                             dry_run=dry_run, report=report)
     updates = plan_schedule(rows, lanes=lanes, rules=rules, fields=fields, now=now,
-                            settle=settings.settle, guess=guess)
+                            settle=settings.settle, guess=guess) + moves
 
     started = time.monotonic()
     for index, update in enumerate(updates):
@@ -103,16 +103,21 @@ def _classify(board: Board, rows: list, *, rules, fields: ScheduleFields, settin
 
     titles = [row.title for row in rows if needs_task(row) and row.title.strip()]
     if not titles:
-        return None
+        return None, []
     examples = [(row.title, str(row.values[fields.task])) for row in rows
                 if row.values.get(fields.task) and not is_rollup(row, fields)]
     options = [name for name, _ in board.options(fields.task)]
-    outcome = classify(titles, rules=rules, options=options, examples=examples)
+    other = fallback_task(options)
+    parked = [row for row in rows if other and row.values.get(fields.task) == other
+              and row.values.get(fields.owner) and not is_rollup(row, fields)]
+    outcome = classify(titles, rules=rules, options=options, examples=examples,
+                       parked=[row.title for row in parked])
+    moves = [Update(row.id, fields.task, outcome.moved[row.title]) for row in parked if row.title in outcome.moved]
     report.sources = ", ".join(f"{key} {value}" for key, value in sorted(outcome.source.items()))
     if outcome.new:
         log.info("adding %d new task option(s)", len(outcome.new))
         if dry_run:
-            return outcome.tasks.get
+            return outcome.tasks.get, moves
         try:
             board.add_options(fields.task, [(task.name, task.color) for task in outcome.new])
             report.new_tasks += len(outcome.new)
@@ -120,8 +125,8 @@ def _classify(board: Board, rows: list, *, rules, fields: ScheduleFields, settin
             log.error("could not add task options: %s", exc)
             report.failed += 1
             new_names = {task.name for task in outcome.new}
-            return lambda title: None if outcome.tasks.get(title) in new_names else outcome.tasks.get(title)
-    return outcome.tasks.get
+            return lambda title: None if outcome.tasks.get(title) in new_names else outcome.tasks.get(title), []
+    return outcome.tasks.get, moves
 
 
 def _sync_rollups(board: Board, rows: list, *, lanes: list[str], fields: ScheduleFields, now: datetime,

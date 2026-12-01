@@ -6,7 +6,9 @@ Layers, cheapest and most certain first:
 2. What the board already says: a leading ``[tag]`` that people (or earlier
    runs) consistently filed under one task maps to that task.
 3. A tag that still matches nothing but keeps coming back becomes a new task
-   under area 9 (신규), named after the tag.
+   under area 9 (신규), named after the tag. Weekly cards arrive one at a time,
+   so earlier cards with the same tag that were parked under 기타 count too and
+   move to the new task with it.
 4. Anything left (placeholders, typos, one-offs) goes to the 기타 task.
 
 Only cards without a task are ever touched.
@@ -70,6 +72,7 @@ class NewTask:
 class Outcome:
     tasks: dict[str, str] = field(default_factory=dict)   # title -> task
     new: list[NewTask] = field(default_factory=list)
+    moved: dict[str, str] = field(default_factory=dict)  # parked title -> new task
     source: Counter = field(default_factory=Counter)
 
 
@@ -88,9 +91,12 @@ def fallback_task(options: Sequence[str]) -> str | None:
 
 
 def classify(titles: Sequence[str], *, rules: Sequence[TaskRule], options: Sequence[str],
-             examples: Iterable[tuple[str, str]]) -> Outcome:
+             examples: Iterable[tuple[str, str]], parked: Iterable[str] = ()) -> Outcome:
+    """``parked`` are titles of cards currently filed under the 기타 task."""
     outcome = Outcome()
-    learned = learn_tags(examples)
+    other = fallback_task(options)
+    # 기타 is where unknown work waits, not evidence of where a tag belongs.
+    learned = learn_tags((title, task) for title, task in examples if task != other)
     unplaced: list[str] = []
     for title in dict.fromkeys(titles):
         if task := guess_task(title, rules):
@@ -107,24 +113,31 @@ def classify(titles: Sequence[str], *, rules: Sequence[TaskRule], options: Seque
     for title in unplaced:
         if tag := tag_of(title):
             by_tag[tag].append(title)
+    waiting: dict[str, list[str]] = defaultdict(list)
+    for title in dict.fromkeys(parked):
+        if (tag := tag_of(title)) in by_tag:
+            waiting[tag].append(title)
     room = OPTION_LIMIT - OPTION_HEADROOM - len(options)
     names = list(options)
-    for tag, group in sorted(by_tag.items(), key=lambda item: -len(item[1])):
-        if len(group) < MIN_CARDS_FOR_NEW_TASK:
+    for tag, group in sorted(by_tag.items(), key=lambda item: -len(item[1]) - len(waiting[item[0]])):
+        if len(group) + len(waiting[tag]) < MIN_CARDS_FOR_NEW_TASK:
             continue
         if room <= 0:
             outcome.source["no_room"] += len(group)
             continue
-        name = next_name(NEW_AREA, TAG.match(group[0])[1], names)
+        name = next_name(NEW_AREA, TAG.match((waiting[tag] or group)[0])[1], names)
         names.append(name)
         room -= 1
         outcome.new.append(NewTask(name=name, color=AREAS[NEW_AREA][1], tag=tag))
         for title in group:
             outcome.tasks[title] = name
         outcome.source["new"] += len(group)
+        for title in waiting[tag]:
+            outcome.moved[title] = name
+        outcome.source["moved"] += len(waiting[tag])
 
     # Whatever is left is either meaningless or a one-off: file it under 기타.
-    if other := fallback_task(options):
+    if other:
         for title in unplaced:
             if title not in outcome.tasks:
                 outcome.tasks[title] = other

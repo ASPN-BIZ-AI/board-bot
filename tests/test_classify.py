@@ -35,6 +35,26 @@ class NewTaskTest(unittest.TestCase):
         self.assertEqual((new.name, new.color), ("9.1 신규 - 삼성전자", "GRAY"))
         self.assertEqual(set(outcome.tasks.values()), {new.name})
 
+    def test_cards_parked_under_other_count_toward_a_new_task(self):
+        outcome = classify(["[삼성전자] 견적"], rules=RULES, options=OPTIONS, examples=[],
+                           parked=["[삼성전자] 미팅", "[잡담] 한 번"])
+        [new] = outcome.new
+        self.assertEqual(new.name, "9.1 신규 - 삼성전자")
+        self.assertEqual(outcome.tasks["[삼성전자] 견적"], new.name)
+        self.assertEqual(outcome.moved, {"[삼성전자] 미팅": new.name})
+
+    def test_parked_cards_alone_do_not_create_tasks(self):
+        outcome = classify(["fdf"], rules=RULES, options=OPTIONS, examples=[],
+                           parked=["[옛일] a", "[옛일] b"])
+        self.assertEqual((outcome.new, outcome.moved), ([], {}))
+
+    def test_other_is_not_learned(self):
+        examples = [("[삼성전자] a", "7.2 사내 · 기타"), ("[삼성전자] b", "7.2 사내 · 기타")]
+        outcome = classify(["[삼성전자] c"], rules=RULES, options=OPTIONS, examples=examples,
+                           parked=["[삼성전자] a", "[삼성전자] b"])
+        self.assertEqual(outcome.tasks["[삼성전자] c"], "9.1 신규 - 삼성전자")
+        self.assertEqual(len(outcome.moved), 2)
+
     def test_one_off_tag_goes_to_other(self):
         outcome = run(["[잡담] 한 번"])
         self.assertEqual((outcome.new, outcome.tasks["[잡담] 한 번"]), ([], "7.2 사내 · 기타"))
