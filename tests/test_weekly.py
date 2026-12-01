@@ -116,13 +116,26 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual((second[0].key, second[-1].key, len(second)), ("2026-12-25", "2026-07-03", 26))
         self.assertEqual(second[0].label, "2026-12-24")
 
+    def test_new_year_week_reported_in_december_stays_with_the_old_year(self):
+        new_year_off = lambda d: closed(d) or d == date(2027, 1, 1)
+        second = half_weeks(2026, "하반기", new_year_off)
+        self.assertEqual((second[0].key, second[0].label, len(second)), ("2027-01-01", "2026-12-31", 27))
+        self.assertEqual(half_weeks(2027, "상반기", new_year_off)[-1].key, "2027-01-08")
+
+    def test_every_week_in_exactly_one_half(self):
+        weeks = [w.key for y in (2026, 2027, 2028) for h in ("상반기", "하반기") for w in half_weeks(y, h, closed)]
+        self.assertEqual(len(weeks), len(set(weeks)))
+        days = sorted(date.fromisoformat(k) for k in weeks)
+        self.assertTrue(all(b - a == timedelta(weeks=1) for a, b in zip(days, days[1:])))
+
     def test_last_finished_half(self):
         self.assertEqual(last_finished_half(kst(2026, 12, 1, 9)), (2026, "상반기"))
         self.assertEqual(last_finished_half(kst(2027, 1, 1, 0, 1)), (2026, "하반기"))
 
-    def test_year_filter(self):
-        self.assertEqual(year_filter(2027, "주차"), '주차:"2027-01-01".."2027-12-31"')
-        self.assertEqual(year_filter(2026, "주차"), '주차:"2026-01-02".."2026-12-25"')
+    def test_year_filter_follows_report_days(self):
+        new_year_off = lambda d: closed(d) or d == date(2027, 1, 1)
+        self.assertEqual(year_filter(2026, "주차", new_year_off), '주차:"2026-01-02".."2027-01-01"')
+        self.assertEqual(year_filter(2027, "주차", new_year_off), '주차:"2027-01-08".."2027-12-31"')
 
 
 if __name__ == "__main__":

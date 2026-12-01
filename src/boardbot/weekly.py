@@ -6,7 +6,8 @@ field holds at most 50 options. So single-select "mirror" fields each show a rol
 window of recent weeks with the newest option first:
 
 * ``주간`` – this week, next week and four weeks back (the weekly board);
-* ``연간`` – roughly the last year (the year board, filtered to that year);
+* ``연간`` – the weeks reported so far this year (the year board); on 1 January it
+  starts over and last year's weeks live on in the half-year archives;
 * ``YYYY 상반기`` / ``YYYY 하반기`` – fixed archives of a finished half-year (at most 27
   weeks each), created by the bot once the half is over, so past years keep a
   newest-first board after they leave the rolling ``연간`` window.
@@ -53,13 +54,14 @@ HALVES = ("상반기", "하반기")
 class Mirror:
     name: str
     past: int                  # weeks kept before this week
+    this_year: bool = False    # only weeks reported in the current year (capped at the option limit)
 
 
 @dataclass(frozen=True)
 class WeekFields:
     week: str = "주차"                          # iteration field (the record)
     memo: str = "주간 동기"                     # hidden text field: week key last synced
-    mirrors: tuple[Mirror, ...] = (Mirror("주간", 4), Mirror("연간", 47))
+    mirrors: tuple[Mirror, ...] = (Mirror("주간", 4), Mirror("연간", 60, this_year=True))
 
 
 @dataclass(frozen=True)
@@ -131,18 +133,25 @@ def window(now: datetime, past: int, closed: Callable[[date], bool]) -> list[Wee
             for f in (first - timedelta(weeks=n) for n in range(count))]
 
 
-def half_weeks(year: int, half: str, closed: Callable[[date], bool]) -> list[Week]:
-    """Weeks whose Friday falls in that half-year, newest first."""
-    start = date(year, 1 if half == HALVES[0] else 7, 1)
-    end = date(year, 6, 30) if half == HALVES[0] else date(year, 12, 31)
-    friday = friday_of(end)
-    if friday > end:
-        friday -= timedelta(weeks=1)
+def weeks_reported_between(start: date, end: date, closed: Callable[[date], bool]) -> list[Week]:
+    """Weeks whose report day falls in [start, end], newest first. A week belongs to the
+    period in which its report is written, so a week whose Friday is New Year's Day
+    (reported on 31 December) stays with the old year and no week is split or lost."""
     weeks = []
-    while friday >= start:
-        weeks.append(Week(friday.isoformat(), report_day(friday, closed).isoformat()))
+    friday = friday_of(end) + timedelta(weeks=1)
+    while friday >= start - timedelta(weeks=1):
+        day = report_day(friday, closed)
+        if start <= day <= end:
+            weeks.append(Week(friday.isoformat(), day.isoformat()))
         friday -= timedelta(weeks=1)
     return weeks
+
+
+def half_weeks(year: int, half: str, closed: Callable[[date], bool]) -> list[Week]:
+    """Weeks reported in that half-year, newest first."""
+    if half == HALVES[0]:
+        return weeks_reported_between(date(year, 1, 1), date(year, 6, 30), closed)
+    return weeks_reported_between(date(year, 7, 1), date(year, 12, 31), closed)
 
 
 def last_finished_half(now: datetime) -> tuple[int, str]:
@@ -150,14 +159,10 @@ def last_finished_half(now: datetime) -> tuple[int, str]:
     return (today.year, HALVES[0]) if today.month >= 7 else (today.year - 1, HALVES[1])
 
 
-def year_filter(year: int, week_field: str) -> str:
-    fridays = [friday_of(date(year, 1, 1))]
-    if fridays[0].year < year:
-        fridays[0] += timedelta(weeks=1)
-    last = friday_of(date(year, 12, 31))
-    if last.year > year:
-        last -= timedelta(weeks=1)
-    return f'{week_field}:"{fridays[0].isoformat()}".."{last.isoformat()}"'
+def year_filter(year: int, week_field: str, closed: Callable[[date], bool]) -> str:
+    """Filter on the iteration for the weeks reported in ``year``."""
+    weeks = weeks_reported_between(date(year, 1, 1), date(year, 12, 31), closed)
+    return f'{week_field}:"{weeks[-1].key}".."{weeks[0].key}"'
 
 
 ARCHIVE_NOTICE = """\
@@ -249,7 +254,7 @@ def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), limit: in
             if half == HALVES[1]:
                 view = board.view(f"{year}년")
                 if view:
-                    board.update_view(view, name=f"{year + 1}년", filter=year_filter(year + 1, fields.week))
+                    board.update_view(view, name=f"{year + 1}년", filter=year_filter(year + 1, fields.week, closed))
                     year_note = f"\n`{year}년` 탭은 `{year + 1}년` 탭으로 바뀌었습니다(열 기준 `연간` 그대로)."
             if notify:
                 notify(f"[board-bot] {archive} 탭 열 기준 설정", ARCHIVE_NOTICE.format(name=archive, year_note=year_note))
@@ -261,7 +266,11 @@ def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), limit: in
     for mirror in fields.mirrors:
         if mirror.name in names:
             mirrors.append(mirror.name)
-            weeks = window(now, mirror.past, closed)[:MAX_OPTIONS]
+            weeks = window(now, mirror.past, closed)
+            if mirror.this_year:
+                year = str(now.astimezone(LOCAL).year)
+                weeks = [w for w in weeks if w.label.startswith(year)]
+            weeks = weeks[:MAX_OPTIONS]
             shown[mirror.name] = {w.key for w in weeks}
             labels.update((w.key, w.label) for w in weeks)
             report.options += _refresh(board, mirror.name, weeks, dry_run)
@@ -316,6 +325,8 @@ def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), limit: in
 
 
 def _refresh(board, name: str, weeks: list[Week], dry_run: bool) -> int:
+    if not weeks:            # a single-select field needs at least one option; keep what is there
+        return 0
     payload = desired_options(weeks, board.field(name).get("options", []))
     if payload is None:
         return 0
