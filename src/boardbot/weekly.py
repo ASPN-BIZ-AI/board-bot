@@ -43,6 +43,8 @@ LOCAL = timezone(timedelta(hours=9))
 OPENS_AT = time(6, 0)          # local time on the report day when next week's column appears
 COLOR = "GRAY"
 MAX_OPTIONS = 50
+MAX_FIELDS = 50                # GitHub's per-project field limit
+FIELD_HEADROOM = 2             # keep room for a person to add a field by hand
 ARCHIVE = re.compile(r"^(\d{4}) (상반기|하반기)$")
 HALVES = ("상반기", "하반기")
 
@@ -229,7 +231,13 @@ def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), limit: in
     # Archive the half-year that just ended (only the latest one, never older years).
     year, half = last_finished_half(now)
     archive = f"{year} {half}"
-    if archive not in names:
+    if archive not in names and len(names) > MAX_FIELDS - FIELD_HEADROOM - 1:
+        log.warning("not creating %s: the project has %d of %d fields", archive, len(names), MAX_FIELDS)
+        if notify and not dry_run:
+            notify(f"[board-bot] {archive} 보관 칸을 만들 자리가 없습니다",
+                   f"프로젝트 필드가 {len(names)}개(한도 {MAX_FIELDS})라 `{archive}` 보관 칸을 만들지 않았습니다. "
+                   "가장 오래된 `YYYY 상반기/하반기` 칸이나 쓰지 않는 필드를 지우면 다음 실행에서 만듭니다.")
+    elif archive not in names:
         weeks = half_weeks(year, half, closed)
         report.archived = archive
         log.info("creating archive %s (%d weeks)", archive, len(weeks))
