@@ -20,8 +20,10 @@ class FakeBoard:
     def rows(self, names):
         return iter(self._rows)
 
+    options_list = [("2.4 AI · tool", None), ("7.2 사내 · 기타", None)]
+
     def options(self, name):
-        return [("2.4 AI · tool", None)]
+        return self.options_list
 
     def add_draft(self, title, body="", assignees=frozenset()):
         self.calls.append(("add_draft", title, tuple(sorted(assignees))))
@@ -60,6 +62,28 @@ class SyncScheduleTest(unittest.TestCase):
         board = FakeBoard([card])
         sync_schedule(board, settings(), now=NOW, dry_run=True)
         self.assertEqual(board.calls, [])
+
+
+class RematchTest(unittest.TestCase):
+    def card(self, id_, title, **extra):
+        return Row(id_, title, None, {F.owner: "alice", "alice 2026": "2026-11-27", F.task: "7.2 사내 · 기타",
+                                      F.effort: "1일", F.start: "2026-11-23", F.end: "2026-11-23", F.days: 1.0,
+                                      **extra})
+
+    def task_writes(self, board):
+        return [c for c in board.calls if c[0] == "set_single_select" and c[2] == F.task]
+
+    def test_parked_card_moves_to_a_task_added_later(self):
+        board = FakeBoard([self.card("c1", "tool 점검"), self.card("c2", "잡담")])
+        report = sync_schedule(board, settings(), now=NOW, dry_run=False)
+        self.assertIn(("set_single_select", "c1", F.task, "2.4 AI · tool"), board.calls)
+        self.assertEqual(len(self.task_writes(board)), 1)
+        self.assertIn("rematched 1", report.sources)
+
+    def test_imported_cards_keep_their_task(self):
+        board = FakeBoard([self.card("c1", "tool 점검", **{F.imported: "notion-1"})])
+        sync_schedule(board, settings(), now=NOW, dry_run=False)
+        self.assertEqual(self.task_writes(board), [])
 
 
 class SafetyTest(unittest.TestCase):

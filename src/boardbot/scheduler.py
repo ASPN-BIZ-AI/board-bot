@@ -15,7 +15,7 @@ from .rollup import Rollup, is_rollup, plan_rollups
 
 MASS_DELETE_FLOOR = 40     # weekly churn when the 26-week window moves is well below this
 MASS_DELETE_RATIO = 0.25
-from .schedule import ScheduleFields, Update, is_week_lane, plan_schedule, task_rules
+from .schedule import ScheduleFields, Update, guess_task, is_week_lane, plan_schedule, task_rules
 
 log = logging.getLogger(__name__)
 
@@ -101,18 +101,29 @@ def _classify(board: Board, rows: list, *, rules, fields: ScheduleFields, settin
                 and not is_rollup(row, fields)
                 and not (row.updated_at and now - row.updated_at < settings.settle))
 
-    titles = [row.title for row in rows if needs_task(row) and row.title.strip()]
-    if not titles:
-        return None, []
-    examples = [(row.title, str(row.values[fields.task])) for row in rows
-                if row.values.get(fields.task) and not is_rollup(row, fields)]
     options = [name for name, _ in board.options(fields.task)]
     other = fallback_task(options)
+    # Cards the bot parked under 기타 (imported history stays as it was).
     parked = [row for row in rows if other and row.values.get(fields.task) == other
-              and row.values.get(fields.owner) and not is_rollup(row, fields)]
+              and row.values.get(fields.owner) and not row.values.get(fields.imported)]
+    # A task added since a card was parked claims it as soon as its name matches the title.
+    rematched = [Update(row.id, fields.task, task) for row in parked
+                 if (task := guess_task(row.title, rules)) and task != other]
+    if rematched:
+        report.sources = f"rematched {len(rematched)}"
+    titles = [row.title for row in rows if needs_task(row) and row.title.strip()]
+    if not titles:
+        return None, rematched
+    examples = [(row.title, str(row.values[fields.task])) for row in rows
+                if row.values.get(fields.task) and not is_rollup(row, fields)]
+    moved_ids = {update.item_id for update in rematched}
+    still_parked = [row for row in parked if row.id not in moved_ids]
     outcome = classify(titles, rules=rules, options=options, examples=examples,
-                       parked=[row.title for row in parked])
-    moves = [Update(row.id, fields.task, outcome.moved[row.title]) for row in parked if row.title in outcome.moved]
+                       parked=[row.title for row in still_parked])
+    moves = rematched + [Update(row.id, fields.task, outcome.moved[row.title])
+                         for row in still_parked if row.title in outcome.moved]
+    if rematched:
+        outcome.source["rematched"] = len(rematched)
     report.sources = ", ".join(f"{key} {value}" for key, value in sorted(outcome.source.items()))
     if outcome.new:
         log.info("adding %d new task option(s)", len(outcome.new))
@@ -125,7 +136,7 @@ def _classify(board: Board, rows: list, *, rules, fields: ScheduleFields, settin
             log.error("could not add task options: %s", exc)
             report.failed += 1
             new_names = {task.name for task in outcome.new}
-            return lambda title: None if outcome.tasks.get(title) in new_names else outcome.tasks.get(title), []
+            return lambda title: None if outcome.tasks.get(title) in new_names else outcome.tasks.get(title), rematched
     return outcome.tasks.get, moves
 
 
