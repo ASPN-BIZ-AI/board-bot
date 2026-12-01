@@ -168,6 +168,22 @@ mutation($input: AddProjectV2DraftIssueInput!) {
   addProjectV2DraftIssue(input: $input) { projectItem { id content { ... on DraftIssue { id } } } }
 }"""
 
+_CREATE_FIELD = """
+mutation($input: CreateProjectV2FieldInput!) {
+  createProjectV2Field(input: $input) {
+    projectV2Field { ... on ProjectV2SingleSelectField { id name options { id name color description } } }
+  }
+}"""
+
+_VIEWS = """
+query($id: ID!) { node(id: $id) { ... on ProjectV2 { views(first: 100) { nodes { id name } } } } }"""
+
+_CREATE_VIEW = """
+mutation($input: CreateProjectV2ViewInput!) { createProjectV2View(input: $input) { projectV2View { id } } }"""
+
+_UPDATE_VIEW = """
+mutation($input: UpdateProjectV2ViewInput!) { updateProjectV2View(input: $input) { projectV2View { id } } }"""
+
 _CLEAR_VALUE = """
 mutation($input: ClearProjectV2ItemFieldValueInput!) {
   clearProjectV2ItemFieldValue(input: $input) { projectV2Item { id } }
@@ -372,6 +388,31 @@ class Board:
         if assignees is not None:
             payload["assigneeIds"] = [self.user_id(login) for login in sorted(assignees)]
         self._client.execute(_UPDATE_DRAFT, input=payload)
+
+    def create_single_select(self, name: str, options: list[dict]) -> None:
+        data = self._client.execute(_CREATE_FIELD, input={
+            "projectId": self.id, "dataType": "SINGLE_SELECT", "name": name, "singleSelectOptions": options})
+        created = data["createProjectV2Field"]["projectV2Field"]
+        self._fields[created["name"]] = created
+
+    def view(self, name: str) -> str | None:
+        views = self._client.execute(_VIEWS, id=self.id)["node"]["views"]["nodes"]
+        return next((v["id"] for v in views if v and v["name"] == name), None)
+
+    def create_view(self, name: str, filter: str) -> str:
+        """Add a board view; a new view's filter is set with a follow-up update."""
+        view_id = self._client.execute(_CREATE_VIEW, input={
+            "projectId": self.id, "name": name, "layout": "BOARD_LAYOUT"})["createProjectV2View"]["projectV2View"]["id"]
+        self.update_view(view_id, filter=filter)
+        return view_id
+
+    def update_view(self, view_id: str, *, name: str | None = None, filter: str | None = None) -> None:
+        payload: dict = {"viewId": view_id}
+        if name is not None:
+            payload["name"] = name
+        if filter is not None:
+            payload["filter"] = filter
+        self._client.execute(_UPDATE_VIEW, input=payload)
 
     def clear_value(self, item_id: str, field_name: str) -> None:
         self._client.execute(_CLEAR_VALUE, input={

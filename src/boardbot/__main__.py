@@ -11,7 +11,7 @@ from . import __version__
 from .board import Board
 from .client import GitHubClient, GraphQLError, RateLimited
 from .config import ConfigError, load_settings
-from .notices import warn_if_token_expiring
+from .notices import open_once, warn_if_token_expiring
 from .planner import Kind, build_plan
 from .scheduler import ScheduleReport, sync_schedule
 from .sync import Report, Synchronizer
@@ -68,8 +68,12 @@ def main(argv: list[str] | None = None) -> int:
 
     # Week columns first, so cards added under a 주간 column have their 주차 before the schedule reads it.
     try:
+        notify = None
+        if settings.notice_repository:
+            def notify(title: str, body: str) -> None:
+                open_once(client, settings.notice_repository, title, body, settings.notice_assignee)
         weeks = sync_weeks(board, now=datetime.now(timezone.utc), days_off=settings.days_off,
-                           dry_run=not args.apply)
+                           dry_run=not args.apply, notify=notify)
     except RateLimited:
         log.warning("rate limited while syncing week columns; will retry next run")
         weeks = WeeklyReport(deferred=1)

@@ -2,8 +2,8 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 
 from boardbot.schedule import Row
-from boardbot.weekly import (Change, WeekFields, desired_options, plan_changes, report_day,
-                             window)
+from boardbot.weekly import (Change, WeekFields, desired_options, half_weeks, last_finished_half,
+                             plan_changes, report_day, window, year_filter)
 
 F = WeekFields()
 HOLIDAYS = {date(2026, 12, 25), date(2026, 12, 11), date(2026, 12, 10)}
@@ -107,6 +107,22 @@ class ChangesTest(unittest.TestCase):
     def test_in_line_needs_nothing(self):
         self.assertEqual(self.plan(row(week="2026-12-04", column="2026-12-04", year="2026-12-04",
                                        memo="2026-12-04")), [])
+
+
+class ArchiveTest(unittest.TestCase):
+    def test_halves_cover_the_year_newest_first(self):
+        first, second = half_weeks(2026, "상반기", closed), half_weeks(2026, "하반기", closed)
+        self.assertEqual((first[0].key, first[-1].key, len(first)), ("2026-06-26", "2026-01-02", 26))
+        self.assertEqual((second[0].key, second[-1].key, len(second)), ("2026-12-25", "2026-07-03", 26))
+        self.assertEqual(second[0].label, "2026-12-24")
+
+    def test_last_finished_half(self):
+        self.assertEqual(last_finished_half(kst(2026, 12, 1, 9)), (2026, "상반기"))
+        self.assertEqual(last_finished_half(kst(2027, 1, 1, 0, 1)), (2026, "하반기"))
+
+    def test_year_filter(self):
+        self.assertEqual(year_filter(2027, "주차"), '주차:"2027-01-01".."2027-12-31"')
+        self.assertEqual(year_filter(2026, "주차"), '주차:"2026-01-02".."2026-12-25"')
 
 
 if __name__ == "__main__":

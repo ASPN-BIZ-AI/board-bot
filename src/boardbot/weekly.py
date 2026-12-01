@@ -6,7 +6,15 @@ field holds at most 50 options. So single-select "mirror" fields each show a rol
 window of recent weeks with the newest option first:
 
 * ``주간`` – this week, next week and four weeks back (the weekly board);
-* ``연간`` – roughly the last year (the year board, filtered to that year).
+* ``연간`` – roughly the last year (the year board, filtered to that year);
+* ``YYYY 상반기`` / ``YYYY 하반기`` – fixed archives of a finished half-year (at most 27
+  weeks each), created by the bot once the half is over, so past years keep a
+  newest-first board after they leave the rolling ``연간`` window.
+
+When a half-year archive is created the bot also adds its board view (filtered to the
+archive) and raises a notice asking an admin to pick the archive as the view's column
+field, the one step the API cannot do. When the second half ends, the year view
+(``YYYY년``) moves on to the new year.
 
 Rules:
 
@@ -21,6 +29,7 @@ Rules:
 from __future__ import annotations
 
 import logging
+import re
 import time as clock
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
@@ -34,6 +43,8 @@ LOCAL = timezone(timedelta(hours=9))
 OPENS_AT = time(6, 0)          # local time on the report day when next week's column appears
 COLOR = "GRAY"
 MAX_OPTIONS = 50
+ARCHIVE = re.compile(r"^(\d{4}) (상반기|하반기)$")
+HALVES = ("상반기", "하반기")
 
 
 @dataclass(frozen=True)
@@ -70,13 +81,15 @@ class WeeklyReport:
     moved: int = 0
     failed: int = 0
     deferred: int = 0
+    archived: str = ""
     skipped: bool = False
 
     def summary(self) -> str:
         if self.skipped:
             return "weeks skipped (fields missing)"
+        archived = f", archived {self.archived}" if self.archived else ""
         return (f"weeks: columns updated {self.options}, cards {self.moved}, "
-                f"failed {self.failed}, deferred {self.deferred}")
+                f"failed {self.failed}, deferred {self.deferred}{archived}")
 
 
 def closed_days(extra: Iterable[date] = ()) -> Callable[[date], bool]:
@@ -114,6 +127,44 @@ def window(now: datetime, past: int, closed: Callable[[date], bool]) -> list[Wee
     count = (first - this).days // 7 + 1 + past
     return [Week(f.isoformat(), report_day(f, closed).isoformat())
             for f in (first - timedelta(weeks=n) for n in range(count))]
+
+
+def half_weeks(year: int, half: str, closed: Callable[[date], bool]) -> list[Week]:
+    """Weeks whose Friday falls in that half-year, newest first."""
+    start = date(year, 1 if half == HALVES[0] else 7, 1)
+    end = date(year, 6, 30) if half == HALVES[0] else date(year, 12, 31)
+    friday = friday_of(end)
+    if friday > end:
+        friday -= timedelta(weeks=1)
+    weeks = []
+    while friday >= start:
+        weeks.append(Week(friday.isoformat(), report_day(friday, closed).isoformat()))
+        friday -= timedelta(weeks=1)
+    return weeks
+
+
+def last_finished_half(now: datetime) -> tuple[int, str]:
+    today = now.astimezone(LOCAL).date()
+    return (today.year, HALVES[0]) if today.month >= 7 else (today.year - 1, HALVES[1])
+
+
+def year_filter(year: int, week_field: str) -> str:
+    fridays = [friday_of(date(year, 1, 1))]
+    if fridays[0].year < year:
+        fridays[0] += timedelta(weeks=1)
+    last = friday_of(date(year, 12, 31))
+    if last.year > year:
+        last -= timedelta(weeks=1)
+    return f'{week_field}:"{fridays[0].isoformat()}".."{last.isoformat()}"'
+
+
+ARCHIVE_NOTICE = """\
+`{name}` 보관 칸을 만들고 보드에 `{name}` 탭을 추가했습니다. 탭의 열 기준만 한 번 정해 주세요.
+
+1. 프로젝트 → `{name}` 탭 → 오른쪽 위 보기 설정(▾) → **Column by** → `{name}`
+2. **Slice by** → `작성자`
+3. **Save** → 이 이슈를 닫습니다.
+{year_note}"""
 
 
 def desired_options(weeks: list[Week], current: list[dict]) -> list[dict] | None:
@@ -164,36 +215,63 @@ def plan_changes(rows: Iterable, *, fields: WeekFields, mirrors: list[str],
 
 
 def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), limit: int = 400,
-               budget: float = 120.0, dry_run: bool = True,
+               budget: float = 120.0, dry_run: bool = True, notify: Callable[[str, str], None] | None = None,
                fields: WeekFields = WeekFields()) -> WeeklyReport:
     """Sync the mirrors; stops after ``budget`` seconds of card updates and leaves the rest
     for the next run."""
     report = WeeklyReport()
     names = set(board.field_names)
-    mirrors = [m for m in fields.mirrors if m.name in names]
-    if not mirrors or not {fields.week, fields.memo} <= names:
+    if not {fields.week, fields.memo} <= names:
+        report.skipped = True
+        return report
+    closed = closed_days(days_off)
+
+    # Archive the half-year that just ended (only the latest one, never older years).
+    year, half = last_finished_half(now)
+    archive = f"{year} {half}"
+    if archive not in names:
+        weeks = half_weeks(year, half, closed)
+        report.archived = archive
+        log.info("creating archive %s (%d weeks)", archive, len(weeks))
+        if not dry_run:
+            board.create_single_select(archive, [{"name": w.label, "color": COLOR, "description": w.key}
+                                                 for w in weeks])
+            board.create_view(archive, f"-no:{archive.replace(' ', '-')}")
+            year_note = ""
+            if half == HALVES[1]:
+                view = board.view(f"{year}년")
+                if view:
+                    board.update_view(view, name=f"{year + 1}년", filter=year_filter(year + 1, fields.week))
+                    year_note = f"\n`{year}년` 탭은 `{year + 1}년` 탭으로 바뀌었습니다(열 기준 `연간` 그대로)."
+            if notify:
+                notify(f"[board-bot] {archive} 탭 열 기준 설정", ARCHIVE_NOTICE.format(name=archive, year_note=year_note))
+        names = set(board.field_names)
+
+    labels: dict[str, str] = {}
+    shown: dict[str, set[str]] = {}
+    mirrors: list[str] = []
+    for mirror in fields.mirrors:
+        if mirror.name in names:
+            mirrors.append(mirror.name)
+            weeks = window(now, mirror.past, closed)[:MAX_OPTIONS]
+            shown[mirror.name] = {w.key for w in weeks}
+            labels.update((w.key, w.label) for w in weeks)
+            report.options += _refresh(board, mirror.name, weeks, dry_run)
+    for name in sorted(n for n in names if ARCHIVE.match(n)):
+        found = ARCHIVE.match(name)
+        weeks = half_weeks(int(found.group(1)), found.group(2), closed)
+        mirrors.append(name)
+        shown[name] = {w.key for w in weeks}
+        labels.update((w.key, w.label) for w in weeks)
+        report.options += _refresh(board, name, weeks, dry_run)
+    if not mirrors:
         report.skipped = True
         return report
 
-    closed = closed_days(days_off)
-    labels: dict[str, str] = {}
-    shown: dict[str, set[str]] = {}
-    for mirror in mirrors:
-        weeks = window(now, mirror.past, closed)[:MAX_OPTIONS]
-        labels.update((w.key, w.label) for w in weeks)
-        shown[mirror.name] = {w.key for w in weeks}
-        payload = desired_options(weeks, board.field(mirror.name).get("options", []))
-        if payload is not None:
-            report.options += 1
-            log.info("%s columns: %s .. %s (%d)", mirror.name, weeks[0].label, weeks[-1].label, len(weeks))
-            if not dry_run:
-                board.replace_options(mirror.name, payload)
-
-    names_needed = [fields.week, fields.memo, *(m.name for m in mirrors)]
     keys_by_label = {label: key for key, label in labels.items()}
     iterations = board.iterations(fields.week)
-    changes = plan_changes(board.rows(names_needed), fields=fields, mirrors=[m.name for m in mirrors],
-                           keys_by_label=keys_by_label, shown=shown)
+    changes = plan_changes(board.rows([fields.week, fields.memo, *mirrors]), fields=fields,
+                           mirrors=mirrors, keys_by_label=keys_by_label, shown=shown)
     if len(changes) > limit:
         report.deferred = len(changes) - limit
         changes = changes[:limit]
@@ -227,3 +305,13 @@ def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), limit: in
             log.error("week sync failed for one card: %s", exc)
             report.failed += 1
     return report
+
+
+def _refresh(board, name: str, weeks: list[Week], dry_run: bool) -> int:
+    payload = desired_options(weeks, board.field(name).get("options", []))
+    if payload is None:
+        return 0
+    log.info("%s columns: %s .. %s (%d)", name, weeks[0].label, weeks[-1].label, len(weeks))
+    if not dry_run:
+        board.replace_options(name, payload)
+    return 1
