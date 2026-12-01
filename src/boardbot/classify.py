@@ -5,10 +5,9 @@ Layers, cheapest and most certain first:
 1. Task names and aliases (``schedule.guess_task``).
 2. What the board already says: a leading ``[tag]`` that people (or earlier
    runs) consistently filed under one task maps to that task.
-3. GitHub Models, when available, reads the titles against the task list.
-4. A tag that still matches nothing but keeps coming back becomes a new task,
-   named and placed by the model when it can, otherwise under area 9 (신규).
-5. Anything left (placeholders, typos, one-offs) goes to the 기타 task.
+3. A tag that still matches nothing but keeps coming back becomes a new task
+   under area 9 (신규), named after the tag.
+4. Anything left (placeholders, typos, one-offs) goes to the 기타 task.
 
 Only cards without a task are ever touched.
 """
@@ -18,7 +17,7 @@ import logging
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 
 from .schedule import OPTION, TAG, TaskRule, guess_task
 
@@ -68,17 +67,6 @@ class NewTask:
 
 
 @dataclass
-class Suggestion:
-    """What a model said about one title: an existing task, a new one, or nothing."""
-    task: str | None = None
-    new_area: int | None = None
-    new_name: str | None = None
-
-
-Advisor = Callable[[Sequence[str], Sequence[str]], Mapping[str, Suggestion]]
-
-
-@dataclass
 class Outcome:
     tasks: dict[str, str] = field(default_factory=dict)   # title -> task
     new: list[NewTask] = field(default_factory=list)
@@ -100,10 +88,10 @@ def fallback_task(options: Sequence[str]) -> str | None:
 
 
 def classify(titles: Sequence[str], *, rules: Sequence[TaskRule], options: Sequence[str],
-             examples: Iterable[tuple[str, str]], advisor: Advisor | None = None) -> Outcome:
+             examples: Iterable[tuple[str, str]]) -> Outcome:
     outcome = Outcome()
     learned = learn_tags(examples)
-    pending: list[str] = []
+    unplaced: list[str] = []
     for title in dict.fromkeys(titles):
         if task := guess_task(title, rules):
             outcome.tasks[title] = task
@@ -112,27 +100,11 @@ def classify(titles: Sequence[str], *, rules: Sequence[TaskRule], options: Seque
             outcome.tasks[title] = learned[tag]
             outcome.source["learned"] += 1
         else:
-            pending.append(title)
-
-    advice: Mapping[str, Suggestion] = {}
-    if pending and advisor is not None:
-        try:
-            advice = advisor(pending, options)
-        except Exception as exc:  # the model is a bonus, never a dependency
-            log.warning("task advisor unavailable: %s", type(exc).__name__)
-    known = set(options)
-    still: list[str] = []
-    for title in pending:
-        suggestion = advice.get(title)
-        if suggestion and suggestion.task in known:
-            outcome.tasks[title] = suggestion.task
-            outcome.source["model"] += 1
-        else:
-            still.append(title)
+            unplaced.append(title)
 
     # Recurring unknown work becomes a task of its own.
     by_tag: dict[str, list[str]] = defaultdict(list)
-    for title in still:
+    for title in unplaced:
         if tag := tag_of(title):
             by_tag[tag].append(title)
     room = OPTION_LIMIT - OPTION_HEADROOM - len(options)
@@ -143,20 +115,17 @@ def classify(titles: Sequence[str], *, rules: Sequence[TaskRule], options: Seque
         if room <= 0:
             outcome.source["no_room"] += len(group)
             continue
-        hint = next((advice[t] for t in group if t in advice and advice[t].new_area), None)
-        area = hint.new_area if hint and hint.new_area in AREAS else NEW_AREA
-        topic = (hint.new_name if hint and hint.new_name else TAG.match(group[0])[1]).strip()
-        name = next_name(area, topic, names)
+        name = next_name(NEW_AREA, TAG.match(group[0])[1], names)
         names.append(name)
         room -= 1
-        outcome.new.append(NewTask(name=name, color=AREAS[area][1], tag=tag))
+        outcome.new.append(NewTask(name=name, color=AREAS[NEW_AREA][1], tag=tag))
         for title in group:
             outcome.tasks[title] = name
         outcome.source["new"] += len(group)
 
     # Whatever is left is either meaningless or a one-off: file it under 기타.
     if other := fallback_task(options):
-        for title in still:
+        for title in unplaced:
             if title not in outcome.tasks:
                 outcome.tasks[title] = other
                 outcome.source["other"] += 1

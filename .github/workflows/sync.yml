@@ -18,7 +18,6 @@ on:
 permissions:
   actions: write
   contents: read
-  models: read   # GitHub Models suggests tasks for cards the rules cannot place
 
 concurrency:
   group: board-sync
@@ -49,7 +48,6 @@ jobs:
           BOARD_TOKEN: ${{ secrets.BOARD_TOKEN }}
           BOARD_MEMBERS: ${{ secrets.BOARD_MEMBERS }}
           BOARD_TASK_KEYWORDS: ${{ secrets.BOARD_TASK_KEYWORDS }}
-          MODELS_TOKEN: ${{ github.token }}
           BOARD_ORG: ${{ vars.BOARD_ORG }}
           BOARD_PROJECT_NUMBER: ${{ vars.BOARD_PROJECT_NUMBER }}
           BOARD_NOTICE_REPO: ${{ vars.BOARD_NOTICE_REPO }}

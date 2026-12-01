@@ -10,7 +10,6 @@ from .board import Board
 from .client import GraphQLError, RateLimited
 from .config import Settings
 from .planner import LANE
-from .advisor import GitHubModelsAdvisor
 from .classify import classify
 from .rollup import Rollup, is_rollup, plan_rollups
 
@@ -108,8 +107,7 @@ def _classify(board: Board, rows: list, *, rules, fields: ScheduleFields, settin
     examples = [(row.title, str(row.values[fields.task])) for row in rows
                 if row.values.get(fields.task) and not is_rollup(row, fields)]
     options = [name for name, _ in board.options(fields.task)]
-    advisor = GitHubModelsAdvisor(settings.models_token) if settings.models_token else None
-    outcome = classify(titles, rules=rules, options=options, examples=examples, advisor=advisor)
+    outcome = classify(titles, rules=rules, options=options, examples=examples)
     report.sources = ", ".join(f"{key} {value}" for key, value in sorted(outcome.source.items()))
     if outcome.new:
         log.info("adding %d new task option(s)", len(outcome.new))
