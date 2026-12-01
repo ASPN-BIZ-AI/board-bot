@@ -63,9 +63,33 @@ class BuildPlanTest(unittest.TestCase):
         self.assertEqual(plan.actions, [])
         self.assertEqual(plan.settling, 1)
 
-    def test_imported_cards_are_left_alone(self):
-        plan = plan_for(item(**{FIELDS.owner: "alice", FIELDS.imported: "notion-1"}))
+    def test_imported_issue_is_left_alone(self):
+        plan = plan_for(item(ISSUE, **{FIELDS.owner: "alice", FIELDS.imported: "notion-1"}))
         self.assertEqual(plan.actions, [])
+
+    def test_imported_draft_from_a_past_week_becomes_a_closed_issue(self):
+        card = item(**{FIELDS.owner: "alice", FIELDS.imported: "notion-1", "alice 2026": "2026-11-20"})
+        [action] = plan_for(card).actions
+        self.assertEqual((action.kind, action.repository, action.close), (Kind.CONVERT, "team-a", True))
+
+    def test_card_of_the_current_week_stays_open(self):
+        card = item(**{FIELDS.owner: "alice", FIELDS.week: "2026-11-27"})
+        [action] = plan_for(card).actions
+        self.assertFalse(action.close)
+
+    def test_owner_from_draft_creator(self):
+        card = Item(id="x", kind=DRAFT, content_id="c", updated_at=NOW - timedelta(minutes=10),
+                    assignees=frozenset(), values={FIELDS.week: "2026-11-27"}, creator="bob-gh")
+        [action] = plan_for(card).actions
+        self.assertEqual((action.member.name, action.fill_owner), ("bob", True))
+
+    def test_bar_draft_moves_to_bars_repository(self):
+        bar = item(**{FIELDS.owner: "alice", FIELDS.imported: "wbs:0123456789abcdef:00000000"})
+        self.assertEqual(plan_for(bar).actions, [])
+        plan = build_plan([bar], MEMBERS, fields=FIELDS, field_names=FIELD_NAMES, now=NOW,
+                          settle=timedelta(minutes=2), bars_repository="bars")
+        [action] = plan.actions
+        self.assertEqual((action.member, action.repository, action.close), (None, "bars", False))
 
     def test_unlisted_people_are_left_alone(self):
         plan = plan_for(item(**{FIELDS.owner: "carol"}))

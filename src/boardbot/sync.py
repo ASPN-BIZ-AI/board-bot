@@ -47,8 +47,7 @@ class Synchronizer:
                 report.deferred += 1
                 continue
 
-            log.info("%s %s -> %s", action.kind.value, action.item.id, action.member.repository
-                     if action.kind is Kind.CONVERT else action.member.login)
+            log.info("%s %s", action.kind.value, action.item.id)
             if self._dry_run:
                 continue
             try:
@@ -71,15 +70,18 @@ class Synchronizer:
 
     def _convert(self, action: Action) -> None:
         board, fields, member = self._board, self._settings.fields, action.member
-        if action.fill_owner and board.option_id(fields.owner, member.name):
-            board.set_single_select(action.item.id, fields.owner, member.name)
-        if action.fill_team and board.option_id(fields.team, member.team):
-            board.set_single_select(action.item.id, fields.team, member.team)
-        if member.login not in action.item.assignees:
-            board.set_draft_assignees(action.item.content_id,
-                                      action.item.assignees | {member.login})
+        if member is not None:
+            if action.fill_owner and board.option_id(fields.owner, member.name):
+                board.set_single_select(action.item.id, fields.owner, member.name)
+            if action.fill_team and board.option_id(fields.team, member.team):
+                board.set_single_select(action.item.id, fields.team, member.team)
+            if member.login not in action.item.assignees:
+                board.set_draft_assignees(action.item.content_id,
+                                          action.item.assignees | {member.login})
 
-        issue = board.convert(action.item.id, member.repository)
+        issue = board.convert(action.item.id, action.repository)
         # Draft assignees normally carry over; make sure they did.
-        if member.login not in issue.assignees:
+        if member is not None and member.login not in issue.assignees:
             board.add_assignees(issue.id, frozenset({member.login}))
+        if action.close:
+            board.close_issue(issue.id)

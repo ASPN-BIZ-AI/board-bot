@@ -160,8 +160,10 @@ def plan_rollups(rows: Sequence[Row], *, lanes: Sequence[str], fields: ScheduleF
         if marker != rollup.marker:
             changes["body"] = rollup.body
             changes[fields.imported] = rollup.marker
-        for name, value in ((fields.owner, rollup.owner), (fields.task, rollup.task),
-                            (fields.start, rollup.start), (fields.end, rollup.end)):
+        checks = [(fields.owner, rollup.owner), (fields.task, rollup.task)]
+        if row.kind != "DRAFT_ISSUE":   # drafts cannot hold the issue date fields
+            checks += [(fields.start, rollup.start), (fields.end, rollup.end)]
+        for name, value in checks:
             if value is not None and row.values.get(name) != value:
                 changes[name] = value
         if changes:

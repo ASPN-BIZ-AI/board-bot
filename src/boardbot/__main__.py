@@ -47,10 +47,12 @@ def main(argv: list[str] | None = None) -> int:
     client = GitHubClient(settings.token)
     try:
         board = Board(client, settings.organization, settings.project_number)
-        candidates = board.scan(settings.fields.imported)
+        candidates = board.scan(settings.fields.imported, settings.backfill_limit,
+                                bars=bool(settings.bars_repository))
         plan = build_plan(board.items(candidates), settings.members,
                           fields=settings.fields, field_names=board.field_names,
-                          now=datetime.now(timezone.utc), settle=settings.settle)
+                          now=datetime.now(timezone.utc), settle=settings.settle,
+                          bars_repository=settings.bars_repository)
     except RateLimited:
         log.warning("rate limited while reading the board; will retry next run")
         return 0

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Iterator
 
-from .client import GitHubClient
+from .client import GitHubClient, GraphQLError
 from .schedule import Row
 
 _PROJECT = """
@@ -51,13 +51,17 @@ query($ids: [ID!]!) {
       id
       type
       content {
-        ... on DraftIssue { id updatedAt assignees(first: 10) { nodes { login } } }
+        ... on DraftIssue { id updatedAt creator { login } assignees(first: 10) { nodes { login } } }
         ... on Issue { id updatedAt assignees(first: 10) { nodes { login } } }
       }
       fieldValues(first: 50) {
         nodes {
           ... on ProjectV2ItemFieldSingleSelectValue {
             name
+            field { ... on ProjectV2FieldCommon { name } }
+          }
+          ... on ProjectV2ItemFieldIterationValue {
+            name: title
             field { ... on ProjectV2FieldCommon { name } }
           }
           ... on ProjectV2ItemFieldTextValue {
@@ -101,9 +105,10 @@ query($id: ID!, $after: String) {
         pageInfo { hasNextPage endCursor }
         nodes {
           id
+          type
           content {
             ... on DraftIssue { id title updatedAt }
-            ... on Issue { id title updatedAt }
+            ... on Issue { id title updatedAt closed }
           }
           %s
         }
@@ -118,7 +123,31 @@ _FIELD_VALUE = """
             ... on ProjectV2ItemFieldDateValue { date }
             ... on ProjectV2ItemFieldNumberValue { number }
             ... on ProjectV2ItemFieldTextValue { text }
+            ... on ProjectV2ItemFieldIterationValue { name: title }
+            ... on ProjectV2ItemIssueFieldValue { issueFieldValue { ... on IssueFieldDateValue { date: value } } }
           }"""
+
+_ISSUE_FIELDS = """
+query($org: String!) {
+  organization(login: $org) {
+    issueFields(first: 50) { nodes { ... on IssueFieldDate { id name } } }
+  }
+}"""
+
+_SET_ISSUE_FIELDS = """
+mutation($input: SetIssueFieldValueInput!) { setIssueFieldValue(input: $input) { clientMutationId } }"""
+
+_CLOSE_ISSUE = """
+mutation($input: CloseIssueInput!) { closeIssue(input: $input) { clientMutationId } }"""
+
+_CREATE_ISSUE = """
+mutation($input: CreateIssueInput!) { createIssue(input: $input) { issue { id } } }"""
+
+_UPDATE_ISSUE = """
+mutation($input: UpdateIssueInput!) { updateIssue(input: $input) { clientMutationId } }"""
+
+_ADD_TO_PROJECT = """
+mutation($input: AddProjectV2ItemByIdInput!) { addProjectV2ItemById(input: $input) { item { id } } }"""
 
 _SET_VALUE = _SET_SINGLE_SELECT
 
@@ -157,6 +186,7 @@ class Item:
     updated_at: datetime | None
     assignees: frozenset[str]
     values: dict[str, str] = field(default_factory=dict)
+    creator: str | None = None
 
 
 @dataclass(frozen=True)
@@ -184,6 +214,7 @@ class Board:
         self._fields = {f["name"]: f for f in project["fields"]["nodes"] if f}
         self._users: dict[str, str] = {}
         self._repositories: dict[str, str] = {}
+        self._issue_fields: dict[str, str] | None = None
 
     @property
     def field_names(self) -> list[str]:
@@ -195,11 +226,16 @@ class Board:
 
     # -- reading ---------------------------------------------------------
 
-    def scan(self, imported_field: str) -> list[str]:
-        """Return ids of items that may need work (new drafts, unassigned issues)."""
+    def scan(self, imported_field: str, backfill: int = 0, *, bars: bool = False,
+             bar_marker: str = "wbs:") -> list[str]:
+        """Return ids of items that may need work: new drafts, unassigned issues and, up to
+        ``backfill`` of them, older drafts (imported cards and roadmap bars) still to become issues."""
         ids: list[str] = []
+        older: list[str] = []
         for node in self._paginate(imported_field):
-            if (node.get("imported") or {}).get("text"):
+            if text := (node.get("imported") or {}).get("text"):
+                if node["type"] == DRAFT and len(older) < backfill and (bars or not text.startswith(bar_marker)):
+                    older.append(node["id"])
                 continue
             if node["type"] == DRAFT:
                 ids.append(node["id"])
@@ -207,7 +243,7 @@ class Board:
                 assignees = (node.get("content") or {}).get("assignees") or {}
                 if not assignees.get("totalCount"):
                     ids.append(node["id"])
-        return ids
+        return ids + older
 
     def items(self, ids: list[str], batch: int = 50) -> Iterator[Item]:
         for start in range(0, len(ids), batch):
@@ -240,6 +276,7 @@ class Board:
             updated_at=_parse_time(content.get("updatedAt")),
             assignees=_logins(content["assignees"]),
             values=values,
+            creator=((content.get("creator") or {}).get("login")),
         )
 
     def add_options(self, field_name: str, new: list[tuple[str, str]]) -> None:
@@ -273,11 +310,14 @@ class Board:
                 values = {}
                 for alias, name in aliases.items():
                     value = node.get(alias) or {}
+                    if "issueFieldValue" in value:   # organisation issue field shown on the board
+                        value = value["issueFieldValue"] or {}
                     found = next((value[k] for k in ("name", "date", "number", "text") if k in value), None)
                     if found is not None:
                         values[name] = found
                 yield Row(node["id"], content.get("title") or "",
-                          _parse_time(content.get("updatedAt")), values, content.get("id") or "")
+                          _parse_time(content.get("updatedAt")), values, content.get("id") or "",
+                          kind=node.get("type") or "", closed=bool(content.get("closed")))
             if not page["pageInfo"]["hasNextPage"]:
                 return
             cursor = page["pageInfo"]["endCursor"]
@@ -375,6 +415,46 @@ class Board:
             "assignableId": assignable_id,
             "assigneeIds": [self.user_id(login) for login in sorted(logins)],
         })
+
+    # -- issues ----------------------------------------------------------
+
+    def issue_field_id(self, name: str) -> str | None:
+        if self._issue_fields is None:
+            data = self._client.execute(_ISSUE_FIELDS, org=self.organization)
+            self._issue_fields = {f["name"]: f["id"] for f in data["organization"]["issueFields"]["nodes"] if f and f.get("id")}
+        return self._issue_fields.get(name)
+
+    def set_issue_dates(self, issue_id: str, dates: dict[str, str]) -> None:
+        """Set organisation issue date fields (by name) on an issue in one request."""
+        values = [{"fieldId": self.issue_field_id(name), "dateValue": value} for name, value in dates.items()]
+        if any(v["fieldId"] is None for v in values):
+            raise GraphQLError(f"issue field missing: {sorted(dates)}")
+        self._client.execute(_SET_ISSUE_FIELDS, input={"issueId": issue_id, "issueFields": values})
+
+    def close_issue(self, issue_id: str) -> None:
+        self._client.execute(_CLOSE_ISSUE, input={"issueId": issue_id, "stateReason": "COMPLETED"})
+
+    def create_issue(self, repository: str, title: str, body: str,
+                     assignees: frozenset[str] = frozenset()) -> tuple[str, str]:
+        """Open an issue and put it on the board; returns (item id, issue id)."""
+        data = self._client.execute(_CREATE_ISSUE, input={
+            "repositoryId": self.repository_id(repository), "title": title, "body": body,
+            "assigneeIds": [self.user_id(login) for login in sorted(assignees)],
+        })
+        issue_id = data["createIssue"]["issue"]["id"]
+        item = self._client.execute(_ADD_TO_PROJECT, input={"projectId": self.id, "contentId": issue_id})
+        return item["addProjectV2ItemById"]["item"]["id"], issue_id
+
+    def update_issue(self, issue_id: str, *, title: str | None = None, body: str | None = None,
+                     assignees: frozenset[str] | None = None) -> None:
+        payload: dict = {"id": issue_id}
+        if title is not None:
+            payload["title"] = title
+        if body is not None:
+            payload["body"] = body
+        if assignees is not None:
+            payload["assigneeIds"] = [self.user_id(login) for login in sorted(assignees)]
+        self._client.execute(_UPDATE_ISSUE, input=payload)
 
     def user_id(self, login: str) -> str:
         if login not in self._users:

@@ -2,8 +2,8 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 
 from boardbot.planner import LANE
-from boardbot.schedule import (Row, ScheduleFields, Update, effort_days, guess_task, is_week_lane,
-                               plan_schedule, span, task_rules, week_of)
+from boardbot.schedule import (CLOSE, DATES, Row, ScheduleFields, Update, effort_days, guess_task,
+                               is_week_lane, plan_schedule, span, task_rules, week_of)
 
 NOW = datetime(2026, 11, 30, 3, 0, tzinfo=timezone.utc)
 FIELDS = ScheduleFields()
@@ -18,9 +18,9 @@ RULES = task_rules([
 ], {"3.2": ["wht"]})
 
 
-def row(title="card", minutes_ago=10, **values):
+def row(title="card", minutes_ago=10, kind="ISSUE", closed=True, **values):
     values.setdefault(FIELDS.owner, "alice")
-    return Row("item", title, NOW - timedelta(minutes=minutes_ago), values)
+    return Row("item", title, NOW - timedelta(minutes=minutes_ago), values, "issue", kind=kind, closed=closed)
 
 
 def plan(*rows):
@@ -110,8 +110,7 @@ class GuessTest(unittest.TestCase):
 class PlanTest(unittest.TestCase):
     def test_fills_dates_and_task(self):
         updates = plan(row("[Tax] return", **{"alice 2026": "2026-11-27", FIELDS.effort: "2일 · 40%"}))
-        self.assertEqual(updates, [Update("item", FIELDS.start, "2026-11-23"),
-                                   Update("item", FIELDS.end, "2026-11-24"),
+        self.assertEqual(updates, [Update("item", DATES, "2026-11-23 2026-11-24", "issue"),
                                    Update("item", FIELDS.days, "2"),
                                    Update("item", FIELDS.task, "3.1 Tax · 공통")])
 
@@ -123,8 +122,21 @@ class PlanTest(unittest.TestCase):
     def test_moving_a_card_moves_its_dates(self):
         updates = plan(row(**{"alice 2026": "2026-12-04", FIELDS.start: "2026-11-23", FIELDS.end: "2026-11-27",
                               FIELDS.task: "x"}))
-        self.assertEqual(updates, [Update("item", FIELDS.start, "2026-11-30"),
-                                   Update("item", FIELDS.end, "2026-12-04")])
+        self.assertEqual(updates, [Update("item", DATES, "2026-11-30 2026-12-04", "issue")])
+
+    def test_drafts_get_no_dates(self):
+        self.assertEqual(plan(row(kind="DRAFT_ISSUE", **{"alice 2026": "2026-12-04", FIELDS.task: "x"})), [])
+
+    def test_week_field_is_a_lane(self):
+        updates = plan_schedule([row(**{FIELDS.week: "2026-12-04", FIELDS.task: "x"})], lanes=[FIELDS.week],
+                                rules=RULES, fields=FIELDS, now=NOW, settle=timedelta(minutes=2))
+        self.assertEqual(updates, [Update("item", DATES, "2026-11-30 2026-12-04", "issue")])
+
+    def test_open_card_of_a_past_week_is_closed(self):
+        done = {"alice 2026": "2026-11-27", FIELDS.task: "x", FIELDS.start: "2026-11-23", FIELDS.end: "2026-11-27"}
+        self.assertEqual(plan(row(closed=False, **done)), [Update("item", CLOSE, "", "issue")])
+        current = {**done, "alice 2026": "2026-12-04", FIELDS.start: "2026-11-30", FIELDS.end: "2026-12-04"}
+        self.assertEqual(plan(row(closed=False, **current)), [])
 
     def test_effort_number_follows_label(self):
         updates = plan(row(**{FIELDS.effort: "1.5일 · 30%", FIELDS.days: 1.0, FIELDS.task: "x"}))

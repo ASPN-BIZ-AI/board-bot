@@ -52,6 +52,8 @@ jobs:
           BOARD_PROJECT_NUMBER: ${{ vars.BOARD_PROJECT_NUMBER }}
           BOARD_NOTICE_REPO: ${{ vars.BOARD_NOTICE_REPO }}
           BOARD_NOTICE_ASSIGNEE: ${{ vars.BOARD_NOTICE_ASSIGNEE }}
+          BOARD_BACKFILL_LIMIT: ${{ vars.BOARD_BACKFILL_LIMIT }}
+          BOARD_BARS_REPO: ${{ vars.BOARD_BARS_REPO }}
 
   next:
     needs: sync

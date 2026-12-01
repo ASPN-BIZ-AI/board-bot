@@ -29,6 +29,7 @@ class Fields:
     owner: str = "작성자"
     team: str = "팀"
     imported: str = "이관 ID"
+    week: str = "주차"
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,10 @@ class Settings:
     max_schedule_updates: int = 300
     max_rollup_changes: int = 60
     time_budget: float = 300.0
+    # Old drafts (imported weekly cards, roadmap bars) converted per run; 0 leaves them as they are.
+    backfill_limit: int = 0
+    # Repository that holds the roadmap bars as issues; unset keeps bars as drafts.
+    bars_repository: str | None = None
 
 
 def parse_members(raw: str) -> dict[str, Member]:
@@ -108,4 +113,14 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         task_aliases=parse_aliases(env.get("BOARD_TASK_KEYWORDS", "")),
         notice_repository=env.get("BOARD_NOTICE_REPO") or None,
         notice_assignee=env.get("BOARD_NOTICE_ASSIGNEE") or None,
+        backfill_limit=_int(env, "BOARD_BACKFILL_LIMIT"),
+        bars_repository=env.get("BOARD_BARS_REPO") or None,
     )
+
+
+def _int(env: Mapping[str, str], name: str) -> int:
+    raw = env.get(name, "").strip() or "0"
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        raise ConfigError(f"{name} must be an integer") from None

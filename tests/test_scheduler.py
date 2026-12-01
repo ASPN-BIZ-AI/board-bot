@@ -29,6 +29,10 @@ class FakeBoard:
         self.calls.append(("add_draft", title, tuple(sorted(assignees))))
         return "bar-item", "bar-draft"
 
+    def create_issue(self, repository, title, body="", assignees=frozenset()):
+        self.calls.append(("create_issue", repository, title, tuple(sorted(assignees))))
+        return "bar-item", "bar-issue"
+
     def update_draft(self, draft_id, **kwargs):
         self.calls.append(("update_draft", draft_id))
 
@@ -47,12 +51,13 @@ def settings():
 class SyncScheduleTest(unittest.TestCase):
     def test_applies_dates_then_creates_bar(self):
         card = Row("card", "[AI] tool", None, {F.owner: "alice", "alice 2026": "2026-11-27",
-                                               F.effort: "1일 · 20%", F.task: "2.4 AI · tool"})
+                                               F.effort: "1일 · 20%", F.task: "2.4 AI · tool"},
+                   "issue", kind="ISSUE", closed=True)
         board = FakeBoard([card])
         report = sync_schedule(board, settings(), now=NOW, dry_run=False)
         names = [call[0] for call in board.calls]
         self.assertEqual(report.failed, 0)
-        self.assertIn("set_date", names)
+        self.assertIn(("set_issue_dates", "issue", {F.start: "2026-11-23", F.end: "2026-11-23"}), board.calls)
         self.assertIn("set_values", names)
         self.assertIn(("add_draft", "[AI] tool", ("alice-gh",)), board.calls)
         self.assertEqual(report.bars, 1)
@@ -84,6 +89,29 @@ class RematchTest(unittest.TestCase):
         board = FakeBoard([self.card("c1", "tool 점검", **{F.imported: "notion-1"})])
         sync_schedule(board, settings(), now=NOW, dry_run=False)
         self.assertEqual(self.task_writes(board), [])
+
+
+class BarIssueTest(unittest.TestCase):
+    def card(self):
+        return Row("card", "[AI] tool", None, {F.owner: "alice", "alice 2026": "2026-11-27", F.effort: "1일",
+                                               F.task: "2.4 AI · tool", F.start: "2026-11-23", F.end: "2026-11-23",
+                                               F.days: 1.0}, "issue", kind="ISSUE", closed=True)
+
+    def test_new_bar_is_an_issue_in_the_bars_repository(self):
+        board = FakeBoard([self.card()])
+        s = settings()
+        s = type(s)(**{**s.__dict__, "bars_repository": "bars"})
+        sync_schedule(board, s, now=NOW, dry_run=False)
+        self.assertIn(("create_issue", "bars", "[AI] tool", ("alice-gh",)), board.calls)
+        self.assertIn(("set_issue_dates", "bar-issue", {F.start: "2026-11-23", F.end: "2026-11-23"}), board.calls)
+
+    def test_finished_bar_issue_is_closed_and_removed(self):
+        bar = Row("bar", "old", None, {F.imported: "wbs:00000000000000aa:00000000", F.owner: "alice"},
+                  "bar-issue", kind="ISSUE", closed=False)
+        board = FakeBoard([self.card(), bar])
+        sync_schedule(board, settings(), now=NOW, dry_run=False)
+        self.assertIn(("close_issue", "bar-issue"), board.calls)
+        self.assertIn(("delete_item", "bar"), board.calls)
 
 
 class SafetyTest(unittest.TestCase):

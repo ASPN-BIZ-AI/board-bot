@@ -15,7 +15,8 @@ from .rollup import Rollup, is_rollup, plan_rollups
 
 MASS_DELETE_FLOOR = 40     # weekly churn when the 26-week window moves is well below this
 MASS_DELETE_RATIO = 0.25
-from .schedule import ScheduleFields, Update, guess_task, is_week_lane, plan_schedule, task_rules
+from .schedule import (CLOSE, DATES, ScheduleFields, Update, guess_task, is_week_lane, plan_schedule,
+                       task_rules)
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +28,7 @@ class ScheduleReport:
     measured: int = 0
     bars: int = 0
     new_tasks: int = 0
+    closed: int = 0
     sources: str = ""
     failed: int = 0
     deferred: int = 0
@@ -36,7 +38,7 @@ class ScheduleReport:
         if self.skipped:
             return "schedule skipped (fields missing)"
         return (f"dates {self.dated}, tasks {self.tasked} ({self.sources or '-'}), new tasks {self.new_tasks}, "
-                f"effort {self.measured}, bars {self.bars}, "
+                f"effort {self.measured}, closed {self.closed}, bars {self.bars}, "
                 f"failed {self.failed}, deferred {self.deferred}")
 
 
@@ -48,7 +50,7 @@ def sync_schedule(board: Board, settings: Settings, *, now: datetime,
         report.skipped = True
         return report
 
-    lanes = [name for name in board.field_names if is_week_lane(name, LANE)]
+    lanes = [name for name in board.field_names if is_week_lane(name, LANE) or name == fields.week]
     wanted = [fields.owner, fields.start, fields.end, fields.task, fields.effort, fields.days, fields.imported, *lanes]
     rows = list(board.rows([n for n in wanted if n in names]))
     rules = task_rules(board.options(fields.task), settings.task_aliases)
@@ -64,7 +66,7 @@ def sync_schedule(board: Board, settings: Settings, *, now: datetime,
             log.info("schedule: leaving %d update(s) for the next run", remaining)
             report.deferred += remaining
             break
-        kind = {fields.task: "task", fields.start: "start", fields.end: "end", fields.days: "effort"}[update.field]
+        kind = {fields.task: "task", DATES: "dates", CLOSE: "close", fields.days: "effort"}[update.field]
         log.info("set %s on %s", kind, update.item_id)
         if dry_run:
             continue
@@ -82,6 +84,8 @@ def sync_schedule(board: Board, settings: Settings, *, now: datetime,
             report.tasked += 1
         elif update.field == fields.days:
             report.measured += 1
+        elif update.field == CLOSE:
+            report.closed += 1
         else:
             report.dated += 1
 
@@ -89,7 +93,7 @@ def sync_schedule(board: Board, settings: Settings, *, now: datetime,
         logins = {name: member.login for name, member in settings.members.items()}
         _sync_rollups(board, rows, lanes=lanes, fields=fields, now=now, dry_run=dry_run, logins=logins,
                       report=report, limit=settings.max_rollup_changes,
-                      deadline=started + settings.time_budget)
+                      deadline=started + settings.time_budget, repository=settings.bars_repository)
     return report
 
 
@@ -141,7 +145,8 @@ def _classify(board: Board, rows: list, *, rules, fields: ScheduleFields, settin
 
 
 def _sync_rollups(board: Board, rows: list, *, lanes: list[str], fields: ScheduleFields, now: datetime,
-                  dry_run: bool, logins: dict[str, str], report: ScheduleReport, limit: int, deadline: float) -> None:
+                  dry_run: bool, logins: dict[str, str], report: ScheduleReport, limit: int, deadline: float,
+                  repository: str | None = None) -> None:
     plan = plan_rollups(rows, lanes=lanes, fields=fields, now=now)
     existing = sum(1 for row in rows if is_rollup(row, fields))
     if len(plan.delete) > max(MASS_DELETE_FLOOR, existing * MASS_DELETE_RATIO):
@@ -164,11 +169,11 @@ def _sync_rollups(board: Board, rows: list, *, lanes: list[str], fields: Schedul
             continue
         try:
             if kind == "delete":
-                board.delete_item(payload.id)
+                _delete_bar(board, payload)
             elif kind == "update":
                 _update_bar(board, *payload, fields=fields, logins=logins)
             else:
-                _create_bar(board, payload, fields, logins)
+                _create_bar(board, payload, fields, logins, repository)
         except RateLimited:
             log.warning("rate limited, leaving %d bar change(s) for the next run", remaining)
             report.deferred += remaining
@@ -184,41 +189,66 @@ def _assignees(owner: str | None, logins: dict[str, str]) -> frozenset[str]:
     return frozenset({logins[owner]}) if owner in logins else frozenset()
 
 
-def _create_bar(board: Board, rollup: Rollup, fields: ScheduleFields, logins: dict[str, str]) -> None:
-    item, _ = board.add_draft(rollup.title, rollup.body, _assignees(rollup.owner, logins))
+def _create_bar(board: Board, rollup: Rollup, fields: ScheduleFields, logins: dict[str, str],
+                repository: str | None = None) -> None:
+    assignees = _assignees(rollup.owner, logins)
+    if repository:
+        item, issue = board.create_issue(repository, rollup.title, rollup.body, assignees)
+    else:
+        item, issue = board.add_draft(rollup.title, rollup.body, assignees)[0], None
     try:
         board.set_text(item, fields.imported, rollup.marker)
     except Exception:
-        # Without its marker the draft would be an unmanaged stray; take it back out.
+        # Without its marker the bar would be an unmanaged stray; take it back out.
+        if issue:
+            board.close_issue(issue)
         board.delete_item(item)
         raise
     # From here on the bar is recognised, so the next run repairs anything left unset.
-    values = [(fields.owner, board.option_value(fields.owner, rollup.owner)),
-              (fields.start, {"date": rollup.start}), (fields.end, {"date": rollup.end})]
+    values = [(fields.owner, board.option_value(fields.owner, rollup.owner))]
     if rollup.task:
         values.append((fields.task, board.option_value(fields.task, rollup.task)))
     board.set_values(item, values)
+    if issue:
+        board.set_issue_dates(issue, {fields.start: rollup.start, fields.end: rollup.end})
 
 
 def _update_bar(board: Board, row, changes: dict[str, str], *, fields: ScheduleFields,
                 logins: dict[str, str]) -> None:
+    is_issue = row.kind == "ISSUE"
     if "title" in changes or "body" in changes:
         owner = changes.get(fields.owner) or row.values.get(fields.owner)
-        board.update_draft(row.content_id, title=changes.get("title"), body=changes.get("body"),
-                           assignees=_assignees(owner, logins) if "body" in changes else None)
+        assignees = _assignees(owner, logins) if "body" in changes else None
+        update = board.update_issue if is_issue else board.update_draft
+        update(row.content_id, title=changes.get("title"), body=changes.get("body"), assignees=assignees)
+    dates = {name: changes[name] for name in (fields.start, fields.end) if name in changes}
+    if dates and is_issue:
+        dates = {fields.start: changes.get(fields.start) or row.values.get(fields.start),
+                 fields.end: changes.get(fields.end) or row.values.get(fields.end)}
+        board.set_issue_dates(row.content_id, {k: v for k, v in dates.items() if v})
     for name, value in changes.items():
-        if name in ("title", "body"):
+        if name in ("title", "body", fields.start, fields.end):
             continue
         if name in (fields.owner, fields.task):
             board.set_single_select(row.id, name, value)
         elif name == fields.imported:
             board.set_text(row.id, name, value)
-        else:
-            board.set_date(row.id, name, value)
+
+
+def _delete_bar(board: Board, row) -> None:
+    # Issues cannot be deleted with a project token; a finished bar is closed and taken off the board.
+    if row.kind == "ISSUE" and not row.closed:
+        board.close_issue(row.content_id)
+    board.delete_item(row.id)
 
 
 def _apply(board: Board, update: Update, fields: ScheduleFields) -> None:
-    if update.field == fields.task:
+    if update.field == DATES:
+        start, end = update.value.split()
+        board.set_issue_dates(update.content_id, {fields.start: start, fields.end: end})
+    elif update.field == CLOSE:
+        board.close_issue(update.content_id)
+    elif update.field == fields.task:
         board.set_single_select(update.item_id, update.field, update.value)
     elif update.field == fields.days:
         board.set_number(update.item_id, update.field, float(update.value))

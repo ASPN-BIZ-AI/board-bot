@@ -35,8 +35,9 @@ WORK_DAYS = 5
 @dataclass(frozen=True)
 class ScheduleFields:
     owner: str = "작성자"
-    start: str = "시작일"
-    end: str = "종료일"
+    start: str = "Start date"    # organisation issue fields, shown on the board
+    end: str = "Target date"
+    week: str = "주차"           # iteration field the weekly boards are columned by
     task: str = "과제"
     effort: str = "소요 기간"
     days: str = "소요일"
@@ -50,6 +51,8 @@ class Row:
     updated_at: datetime | None
     values: Mapping[str, object] = field(default_factory=dict)
     content_id: str = ""
+    kind: str = ""        # DRAFT_ISSUE or ISSUE
+    closed: bool = False
 
 
 @dataclass(frozen=True)
@@ -57,6 +60,11 @@ class Update:
     item_id: str
     field: str
     value: str
+    content_id: str = ""   # the issue, for issue-level writes (dates, closing)
+
+
+DATES = "dates"   # pseudo field: "start end" written to the issue's date fields together
+CLOSE = "close"   # pseudo field: close the issue
 
 
 @dataclass(frozen=True)
@@ -144,6 +152,7 @@ def plan_schedule(rows: Iterable[Row], *, lanes: Sequence[str], rules: Sequence[
                   guess: Callable[[str], str | None] | None = None) -> list[Update]:
     pick = guess or (lambda title: guess_task(title, rules))
     updates: list[Update] = []
+    this_monday = now.date() - timedelta(days=now.date().weekday())
     for row in rows:
         # Cards without an author are not weekly reports (older team items); leave them be.
         if not row.values.get(fields.owner):
@@ -151,12 +160,13 @@ def plan_schedule(rows: Iterable[Row], *, lanes: Sequence[str], rules: Sequence[
         if row.updated_at and now - row.updated_at < settle:
             continue
         week = week_of(row, lanes)
-        if week:
+        # Dates live on the issue, so a draft gets them once it has been converted.
+        if week and row.kind == "ISSUE":
             start, end = span(week, effort_days(row, fields))
-            if row.values.get(fields.start) != start:
-                updates.append(Update(row.id, fields.start, start))
-            if row.values.get(fields.end) != end:
-                updates.append(Update(row.id, fields.end, end))
+            if row.values.get(fields.start) != start or row.values.get(fields.end) != end:
+                updates.append(Update(row.id, DATES, f"{start} {end}", row.content_id))
+            if not row.closed and week - timedelta(days=week.weekday()) < this_monday:
+                updates.append(Update(row.id, CLOSE, "", row.content_id))
         label = row.values.get(fields.effort)
         if isinstance(label, str) and (match := EFFORT.search(label)):
             days = float(match[1])
