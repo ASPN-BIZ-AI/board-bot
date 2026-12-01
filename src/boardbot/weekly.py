@@ -255,7 +255,9 @@ def sync_weeks(board, *, now: datetime, days_off: Iterable[date] = (), limit: in
             if half == HALVES[1]:
                 view = board.view(f"{year}년")
                 if view:
-                    board.update_view(view, name=f"{year + 1}년", filter=year_filter(year + 1, fields.week, closed))
+                    year_column = next((m.name for m in fields.mirrors if m.this_year), None)
+                    board.update_view(view, name=f"{year + 1}년",
+                                      filter=f"-no:{year_column}" if year_column else year_filter(year + 1, fields.week, closed))
                     year_note = f"\n`{year}년` 탭은 `{year + 1}년` 탭으로 바뀌었습니다(열 기준 `연간` 그대로)."
             if notify:
                 notify(f"[board-bot] {archive} 탭 열 기준 설정", ARCHIVE_NOTICE.format(name=archive, year_note=year_note))
