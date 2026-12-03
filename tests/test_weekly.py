@@ -3,7 +3,8 @@ from datetime import date, datetime, timedelta, timezone
 
 from boardbot.schedule import Row
 from boardbot.weekly import (Change, WeekFields, desired_options, half_weeks, last_finished_half,
-                             plan_changes, report_day, window, year_filter)
+                             opening_day, plan_changes, report_day, window,
+                             year_filter)
 
 F = WeekFields()
 HOLIDAYS = {date(2026, 12, 25), date(2026, 12, 11), date(2026, 12, 10)}
@@ -36,19 +37,35 @@ class ReportDayTest(unittest.TestCase):
 
 
 class WindowTest(unittest.TestCase):
-    def test_next_week_waits_for_report_morning(self):
-        before = window(kst(2026, 12, 4, 5, 59), 1, closed)
-        after = window(kst(2026, 12, 4, 6, 0), 1, closed)
+    def test_next_week_waits_for_opening_morning(self):
+        before = window(kst(2026, 12, 3, 5, 59), 1, closed)
+        after = window(kst(2026, 12, 3, 6, 0), 1, closed)
         self.assertEqual([w.key for w in before], ["2026-12-04", "2026-11-27"])
         self.assertEqual([w.key for w in after], ["2026-12-11", "2026-12-04", "2026-11-27"])
         self.assertEqual(after[0].label, "2026-12-09")
 
     def test_next_week_opens_early_when_friday_is_off(self):
-        weeks = window(kst(2026, 12, 24, 7, 0), 0, closed)
+        self.assertEqual([w.key for w in window(kst(2026, 12, 23, 5, 59), 0, closed)], ["2026-12-25"])
+        weeks = window(kst(2026, 12, 23, 6, 0), 0, closed)
         self.assertEqual([w.key for w in weeks], ["2027-01-01", "2026-12-25"])
 
     def test_weekend_still_shows_next_week(self):
         self.assertEqual(window(kst(2026, 12, 6, 12, 0), 0, closed)[0].key, "2026-12-11")
+
+
+class OpeningDayTest(unittest.TestCase):
+    def test_day_before_report_day(self):
+        self.assertEqual(opening_day(date(2026, 12, 4), closed), date(2026, 12, 3))
+        self.assertEqual(opening_day(date(2026, 12, 11), closed), date(2026, 12, 8))
+        self.assertEqual(opening_day(date(2026, 12, 25), closed), date(2026, 12, 23))
+
+    def test_skips_days_off_before_report_day(self):
+        off = lambda d: closed(d) or d == date(2026, 12, 3)
+        self.assertEqual(opening_day(date(2026, 12, 4), off), date(2026, 12, 2))
+
+    def test_monday_report_day_opens_itself(self):
+        off = lambda d: d.weekday() != 0
+        self.assertEqual(opening_day(date(2026, 12, 4), off), date(2026, 11, 30))
 
 
 class OptionsTest(unittest.TestCase):

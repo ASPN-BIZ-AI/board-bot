@@ -22,7 +22,8 @@ Rules:
 * Options are labelled with the week's report day: Friday, or the last working day
   before it when Friday is a holiday or a day off. Each option's description holds
   the week key (the Friday, ISO date), so a label may change without losing the week.
-* Next week's option appears at 06:00 (KST) on this week's report day.
+* Next week's option appears at 06:00 (KST) on the working day before this week's
+  report day (the report day itself when it is the first working day of the week).
 * A hidden text field remembers the week last synced for each card. Whichever field
   moved since then (a mirror first, then ``주차``) wins and the others follow; a week
   outside a mirror's window leaves that mirror empty.
@@ -41,7 +42,7 @@ from .client import GraphQLError, RateLimited
 log = logging.getLogger(__name__)
 
 LOCAL = timezone(timedelta(hours=9))
-OPENS_AT = time(6, 0)          # local time on the report day when next week's column appears
+OPENS_AT = time(6, 0)          # local time on the opening day when next week's column appears
 COLOR = "GRAY"
 MAX_OPTIONS = 50
 MAX_FIELDS = 50                # GitHub's per-project field limit
@@ -121,13 +122,25 @@ def report_day(friday: date, closed: Callable[[date], bool]) -> date:
     return friday if closed(day) else day
 
 
+def opening_day(friday: date, closed: Callable[[date], bool]) -> date:
+    """The working day before the week's report day, within the same week; the report day
+    itself when no working day comes before it that week."""
+    report = report_day(friday, closed)
+    day = report - timedelta(days=1)
+    while day.weekday() < report.weekday():
+        if not closed(day):
+            return day
+        day -= timedelta(days=1)
+    return report
+
+
 def window(now: datetime, past: int, closed: Callable[[date], bool]) -> list[Week]:
-    """Weeks to show, newest first: next week once this week's report morning has come,
+    """Weeks to show, newest first: next week once this week's opening morning has come,
     this week, and ``past`` weeks before it."""
     local = now.astimezone(LOCAL)
     this = friday_of(local.date())
     first = this
-    if local >= datetime.combine(report_day(this, closed), OPENS_AT, LOCAL):
+    if local >= datetime.combine(opening_day(this, closed), OPENS_AT, LOCAL):
         first = this + timedelta(weeks=1)
     count = (first - this).days // 7 + 1 + past
     return [Week(f.isoformat(), report_day(f, closed).isoformat())
