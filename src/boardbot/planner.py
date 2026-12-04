@@ -19,6 +19,7 @@ LANE = re.compile(r"^(?P<owner>\S+) \d{4}$")
 class Kind(Enum):
     CONVERT = "convert"
     ASSIGN = "assign"
+    OWNER = "owner"            # fill 작성자 on a draft still being typed, so it shows under its person
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,10 @@ def build_plan(items: Iterable[Item], members: Mapping[str, Member], *, fields: 
             # Leave cards alone while someone is still typing.
             if not imported and item.updated_at and now - item.updated_at < settle:
                 plan.settling += 1
+                # Filling 작성자 does not disturb the typing, and without it the card
+                # drops out of the person's slice until the conversion.
+                if not item.values.get(fields.owner):
+                    plan.actions.append(Action(Kind.OWNER, item, member, fill_owner=True))
                 continue
             plan.actions.append(Action(
                 Kind.CONVERT, item, member,

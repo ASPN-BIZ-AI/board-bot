@@ -61,8 +61,9 @@ def main(argv: list[str] | None = None) -> int:
         log.error("could not read the board: %s", exc)
         return 1
 
-    log.info("%d candidate(s): %d to convert, %d to assign, %d settling",
-             len(candidates), plan.count(Kind.CONVERT), plan.count(Kind.ASSIGN), plan.settling)
+    log.info("%d candidate(s): %d to convert, %d to assign, %d settling (%d owner to fill)",
+             len(candidates), plan.count(Kind.CONVERT), plan.count(Kind.ASSIGN), plan.settling,
+             plan.count(Kind.OWNER))
     report = Synchronizer(board, settings, dry_run=not args.apply).run(plan)
     log.info(report.summary())
 

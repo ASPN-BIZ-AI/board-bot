@@ -1,7 +1,7 @@
 name: Board sync
 
 # Each run queues the next one through the `cadence` environment, whose wait
-# timer (10 min) sets the interval. Waiting on an environment does not hold a
+# timer (5 min) sets the interval. Waiting on an environment does not hold a
 # runner. The hourly schedule only restarts the chain if it ever breaks.
 # To pause the bot: Actions → Board sync → ··· → Disable workflow.
 

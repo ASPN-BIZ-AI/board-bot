@@ -17,12 +17,13 @@ log = logging.getLogger(__name__)
 class Report:
     converted: int = 0
     assigned: int = 0
+    owners: int = 0
     failed: int = 0
     deferred: int = 0
     settling: int = 0
 
     def summary(self) -> str:
-        return (f"converted {self.converted}, assigned {self.assigned}, "
+        return (f"converted {self.converted}, assigned {self.assigned}, owners filled {self.owners}, "
                 f"failed {self.failed}, deferred {self.deferred}, settling {self.settling}")
 
 
@@ -55,6 +56,11 @@ class Synchronizer:
                     self._convert(action)
                     conversions += 1
                     report.converted += 1
+                elif action.kind is Kind.OWNER:
+                    if self._board.option_id(self._settings.fields.owner, action.member.name):
+                        self._board.set_single_select(action.item.id, self._settings.fields.owner,
+                                                      action.member.name)
+                        report.owners += 1
                 else:
                     self._board.add_assignees(action.item.content_id,
                                               frozenset({action.member.login}))

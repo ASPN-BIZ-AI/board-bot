@@ -63,6 +63,19 @@ class BuildPlanTest(unittest.TestCase):
         self.assertEqual(plan.actions, [])
         self.assertEqual(plan.settling, 1)
 
+    def test_recently_created_draft_gets_its_owner_right_away(self):
+        card = Item(id="new", kind=DRAFT, content_id="content", creator="bob-gh",
+                    updated_at=NOW - timedelta(minutes=1), assignees=frozenset(), values={})
+        plan = plan_for(card)
+        [action] = plan.actions
+        self.assertEqual((action.kind, action.member.name, action.fill_owner), (Kind.OWNER, "bob", True))
+        self.assertEqual(plan.settling, 1)
+
+    def test_draft_by_someone_off_the_roster_gets_no_owner(self):
+        card = Item(id="new", kind=DRAFT, content_id="content", creator="stranger",
+                    updated_at=NOW - timedelta(minutes=1), assignees=frozenset(), values={})
+        self.assertEqual(plan_for(card).actions, [])
+
     def test_imported_issue_is_left_alone(self):
         plan = plan_for(item(ISSUE, **{FIELDS.owner: "alice", FIELDS.imported: "notion-1"}))
         self.assertEqual(plan.actions, [])
