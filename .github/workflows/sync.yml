@@ -69,8 +69,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          pending=$(gh run list --workflow sync.yml --limit 20 --json databaseId,status \
-            --jq "[.[] | select(.databaseId != ${{ github.run_id }} and .status != \"completed\")] | length")
+          # A run GitHub never picked up can stay queued for days; only count recent ones.
+          since=$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)
+          pending=$(gh run list --workflow sync.yml --limit 20 --json databaseId,status,createdAt \
+            --jq "[.[] | select(.databaseId != ${{ github.run_id }} and .status != \"completed\" and .createdAt > \"$since\")] | length")
           if [ "$pending" -gt 0 ]; then
             echo "A run is already queued; not adding another."
             exit 0
