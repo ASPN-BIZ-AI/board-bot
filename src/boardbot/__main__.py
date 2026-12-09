@@ -13,6 +13,7 @@ from .client import GitHubClient, GraphQLError, RateLimited
 from .config import ConfigError, load_settings
 from .notices import open_once, warn_if_token_expiring
 from .planner import Kind, build_plan
+from .presence import PresenceReport, reset_presence
 from .scheduler import ScheduleReport, sync_schedule
 from .sync import Report, Synchronizer
 from .weekly import WeeklyReport, sync_weeks
@@ -94,12 +95,24 @@ def main(argv: list[str] | None = None) -> int:
     log.info(schedule.summary())
     _write_summary(report, schedule, weeks, args.apply)
 
+    presence = PresenceReport(skipped=True)
+    if settings.presence_project:
+        try:
+            presence = reset_presence(client, settings.organization, settings.presence_project,
+                                      now=datetime.now(timezone.utc), dry_run=not args.apply)
+        except RateLimited:
+            log.warning("rate limited while resetting the in/out board; will retry next run")
+        except (GraphQLError, RuntimeError) as exc:
+            log.error("could not reset the in/out board: %s", exc)
+            presence = PresenceReport(failed=1)
+        log.info(presence.summary())
+
     try:
         warn_if_token_expiring(client, settings.notice_repository, settings.notice_assignee)
     except GraphQLError as exc:
         log.warning("token check skipped: %s", exc)
 
-    return 1 if report.failed or schedule.failed or weeks.failed else 0
+    return 1 if report.failed or schedule.failed or weeks.failed or presence.failed else 0
 
 
 if __name__ == "__main__":

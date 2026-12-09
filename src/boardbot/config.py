@@ -53,6 +53,8 @@ class Settings:
     bars_repository: str | None = None
     # Company days off on top of weekends and public holidays (week columns use the last working day).
     days_off: tuple[date, ...] = ()
+    # In/out board (separate project) reset every night; unset disables it.
+    presence_project: int | None = None
 
 
 def parse_members(raw: str) -> dict[str, Member]:
@@ -118,6 +120,7 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         backfill_limit=_int(env, "BOARD_BACKFILL_LIMIT"),
         bars_repository=env.get("BOARD_BARS_REPO") or None,
         days_off=parse_days(env.get("BOARD_DAYS_OFF", "")),
+        presence_project=_int(env, "BOARD_PRESENCE_PROJECT_NUMBER") or None,
     )
 
 

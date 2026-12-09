@@ -57,6 +57,7 @@ jobs:
           BOARD_BACKFILL_LIMIT: ${{ vars.BOARD_BACKFILL_LIMIT }}
           BOARD_BARS_REPO: ${{ vars.BOARD_BARS_REPO }}
           BOARD_DAYS_OFF: ${{ vars.BOARD_DAYS_OFF }}
+          BOARD_PRESENCE_PROJECT_NUMBER: ${{ vars.BOARD_PRESENCE_PROJECT_NUMBER }}
 
   next:
     needs: sync
