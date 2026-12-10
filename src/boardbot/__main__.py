@@ -55,7 +55,9 @@ def main(argv: list[str] | None = None) -> int:
         plan = build_plan(board.items(candidates), settings.members,
                           fields=settings.fields, field_names=board.field_names,
                           now=datetime.now(timezone.utc), settle=settings.settle,
-                          bars_repository=settings.bars_repository)
+                          bars_repository=settings.bars_repository,
+                          organization=settings.organization,
+                          inbox_repositories=settings.inbox_repositories)
     except RateLimited:
         log.warning("rate limited while reading the board; will retry next run")
         return 0

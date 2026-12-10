@@ -61,7 +61,7 @@ query($ids: [ID!]!) {
       type
       content {
         ... on DraftIssue { id updatedAt creator { login } assignees(first: 10) { nodes { login } } }
-        ... on Issue { id updatedAt author { login } repository { name }
+        ... on Issue { id updatedAt author { login } repository { name owner { login } }
                        assignees(first: 10) { nodes { login } } }
       }
       fieldValues(first: 50) {
@@ -223,7 +223,8 @@ class Item:
     values: dict[str, str] = field(default_factory=dict)
     creator: str | None = None      # who made the draft
     author: str | None = None       # who opened the issue
-    repository: str | None = None   # the issue's repository
+    repository: str | None = None   # the issue's repository (name)
+    repository_owner: str | None = None
 
 
 @dataclass(frozen=True)
@@ -328,6 +329,7 @@ class Board:
             creator=((content.get("creator") or {}).get("login")),
             author=((content.get("author") or {}).get("login")),
             repository=((content.get("repository") or {}).get("name")),
+            repository_owner=(((content.get("repository") or {}).get("owner") or {}).get("login")),
         )
 
     def add_options(self, field_name: str, new: list[tuple[str, str]]) -> None:

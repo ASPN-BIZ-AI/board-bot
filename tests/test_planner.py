@@ -120,23 +120,29 @@ class BuildPlanTest(unittest.TestCase):
 
 
 
-def issue(*, author="bob-gh", repository="inbox", assignees=(), **values):
+def issue(*, author="bob-gh", repository="inbox", owner="org", assignees=(), **values):
     return Item(id="issue", kind=ISSUE, content_id="issue-content",
                 updated_at=NOW - timedelta(minutes=10), assignees=frozenset(assignees),
-                values=values, author=author, repository=repository)
+                values=values, author=author, repository=repository, repository_owner=owner)
+
+
+def claim_plan(card, **kwargs):
+    return build_plan([card], MEMBERS, fields=FIELDS, field_names=FIELD_NAMES, now=NOW,
+                      settle=timedelta(minutes=2), organization="org",
+                      inbox_repositories=("inbox",), **kwargs)
 
 
 class ClaimIssueTest(unittest.TestCase):
     """Weekly cards made with "create issue" (e.g. in the shared repository) instead of as drafts."""
 
     def test_weekly_issue_without_owner_goes_to_its_authors_team(self):
-        [action] = plan_for(issue(**{FIELDS.week: "2026-11-27"})).actions
+        [action] = claim_plan(issue(**{FIELDS.week: "2026-11-27"})).actions
         self.assertEqual((action.kind, action.member.name, action.repository), (Kind.CLAIM, "bob", "team-b"))
         self.assertTrue(action.fill_owner)
         self.assertTrue(action.fill_team)
 
     def test_issue_already_in_its_team_repository_stays(self):
-        [action] = plan_for(issue(repository="team-b", **{FIELDS.week: "2026-11-27"})).actions
+        [action] = claim_plan(issue(repository="team-b", **{FIELDS.week: "2026-11-27"})).actions
         self.assertEqual((action.kind, action.repository), (Kind.CLAIM, ""))
 
     def test_existing_team_is_kept(self):
@@ -160,9 +166,23 @@ class ClaimIssueTest(unittest.TestCase):
 
     def test_bar_repository_is_never_left(self):
         card = issue(repository="bars", **{FIELDS.week: "2026-11-27"})
-        plan = build_plan([card], MEMBERS, fields=FIELDS, field_names=FIELD_NAMES, now=NOW,
-                          settle=timedelta(minutes=2), bars_repository="bars")
-        [action] = plan.actions
+        [action] = claim_plan(card, bars_repository="bars").actions
+        self.assertEqual(action.repository, "")
+
+    def test_wrong_team_repository_is_a_valid_source(self):
+        [action] = claim_plan(issue(repository="team-a", **{FIELDS.week: "2026-11-27"})).actions
+        self.assertEqual(action.repository, "team-b")
+
+    def test_unlisted_repository_is_not_moved_but_fields_are_filled(self):
+        [action] = claim_plan(issue(repository="secret", **{FIELDS.week: "2026-11-27"})).actions
+        self.assertEqual((action.kind, action.repository, action.fill_owner), (Kind.CLAIM, "", True))
+
+    def test_repository_of_another_organisation_is_not_moved(self):
+        [action] = claim_plan(issue(owner="elsewhere", **{FIELDS.week: "2026-11-27"})).actions
+        self.assertEqual(action.repository, "")
+
+    def test_nothing_moves_without_the_organisation(self):
+        [action] = plan_for(issue(**{FIELDS.week: "2026-11-27"})).actions
         self.assertEqual(action.repository, "")
 
 

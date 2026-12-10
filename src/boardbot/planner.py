@@ -74,11 +74,16 @@ def is_past(week: date | None, today: date) -> bool:
 
 def build_plan(items: Iterable[Item], members: Mapping[str, Member], *, fields: Fields,
                field_names: Iterable[str], now: datetime, settle: timedelta,
-               bars_repository: str | None = None) -> Plan:
+               bars_repository: str | None = None, organization: str | None = None,
+               inbox_repositories: Iterable[str] = ()) -> Plan:
     field_names = list(field_names)
     lanes = [name for name in field_names if LANE.match(name)]
     today = now.date()
     plan = Plan()
+    # Repositories a claimed issue may be moved out of: the team repositories and the shared
+    # inbox(es), all in the board's organisation. Anything else only gets its fields filled.
+    movable = {m.repository for m in members.values()} | set(inbox_repositories)
+    movable.discard(bars_repository)
     for item in items:
         imported = item.values.get(fields.imported) or ""
         if imported.startswith(MARKER):
@@ -93,7 +98,8 @@ def build_plan(items: Iterable[Item], members: Mapping[str, Member], *, fields: 
             week = week_of_item(item, fields, field_names)
             author = next((m for m in members.values() if item.author and m.login == item.author), None)
             if week is not None and author is not None:
-                moves = item.repository not in (None, author.repository, bars_repository)
+                moves = (item.repository in movable and item.repository != author.repository
+                         and organization is not None and item.repository_owner == organization)
                 plan.actions.append(Action(
                     Kind.CLAIM, item, author,
                     fill_owner=True,
