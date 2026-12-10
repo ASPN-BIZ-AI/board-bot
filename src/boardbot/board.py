@@ -29,7 +29,7 @@ query($org: String!, $number: Int!) {
 
 # Cheap pass over every item: just enough to tell whether it needs a closer look.
 _SCAN = """
-query($id: ID!, $after: String, $imported: String!) {
+query($id: ID!, $after: String, $imported: String!, $owner: String!, $week: String!) {
   node(id: $id) {
     ... on ProjectV2 {
       items(first: 100, after: $after) {
@@ -39,6 +39,12 @@ query($id: ID!, $after: String, $imported: String!) {
           type
           imported: fieldValueByName(name: $imported) {
             ... on ProjectV2ItemFieldTextValue { text }
+          }
+          owner: fieldValueByName(name: $owner) {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
+          }
+          week: fieldValueByName(name: $week) {
+            ... on ProjectV2ItemFieldIterationValue { title }
           }
           content { ... on Issue { assignees { totalCount } } }
         }
@@ -55,7 +61,8 @@ query($ids: [ID!]!) {
       type
       content {
         ... on DraftIssue { id updatedAt creator { login } assignees(first: 10) { nodes { login } } }
-        ... on Issue { id updatedAt assignees(first: 10) { nodes { login } } }
+        ... on Issue { id updatedAt author { login } repository { name }
+                       assignees(first: 10) { nodes { login } } }
       }
       fieldValues(first: 50) {
         nodes {
@@ -94,6 +101,9 @@ mutation($input: ConvertProjectV2DraftIssueItemToIssueInput!) {
     item { content { ... on Issue { id url assignees(first: 10) { nodes { login } } } } }
   }
 }"""
+
+_TRANSFER = """
+mutation($input: TransferIssueInput!) { transferIssue(input: $input) { issue { id } } }"""
 
 _ADD_ASSIGNEES = """
 mutation($input: AddAssigneesToAssignableInput!) {
@@ -211,7 +221,9 @@ class Item:
     updated_at: datetime | None
     assignees: frozenset[str]
     values: dict[str, str] = field(default_factory=dict)
-    creator: str | None = None
+    creator: str | None = None      # who made the draft
+    author: str | None = None       # who opened the issue
+    repository: str | None = None   # the issue's repository
 
 
 @dataclass(frozen=True)
@@ -261,12 +273,13 @@ class Board:
     # -- reading ---------------------------------------------------------
 
     def scan(self, imported_field: str, backfill: int = 0, *, bars: bool = False,
-             bar_marker: str = "wbs:") -> list[str]:
-        """Return ids of items that may need work: new drafts, unassigned issues and, up to
+             bar_marker: str = "wbs:", owner_field: str = "작성자", week_field: str = "주차") -> list[str]:
+        """Return ids of items that may need work: new drafts, unassigned issues, weekly issues
+        without 작성자 (opened straight in a repository instead of as a draft) and, up to
         ``backfill`` of them, older drafts (imported cards and roadmap bars) still to become issues."""
         ids: list[str] = []
         older: list[str] = []
-        for node in self._paginate(imported_field):
+        for node in self._paginate(imported_field, owner_field, week_field):
             if text := (node.get("imported") or {}).get("text"):
                 if node["type"] == DRAFT and len(older) < backfill and (bars or not text.startswith(bar_marker)):
                     older.append(node["id"])
@@ -275,7 +288,8 @@ class Board:
                 ids.append(node["id"])
             elif node["type"] == ISSUE:
                 assignees = (node.get("content") or {}).get("assignees") or {}
-                if not assignees.get("totalCount"):
+                unowned = not (node.get("owner") or {}).get("name") and (node.get("week") or {}).get("title")
+                if not assignees.get("totalCount") or unowned:
                     ids.append(node["id"])
         return ids + older
 
@@ -286,10 +300,11 @@ class Board:
                 if node and node.get("content"):
                     yield self._to_item(node)
 
-    def _paginate(self, imported_field: str) -> Iterator[dict]:
+    def _paginate(self, imported_field: str, owner_field: str, week_field: str) -> Iterator[dict]:
         cursor = None
         while True:
-            data = self._client.execute(_SCAN, id=self.id, after=cursor, imported=imported_field)
+            data = self._client.execute(_SCAN, id=self.id, after=cursor, imported=imported_field,
+                                        owner=owner_field, week=week_field)
             page = data["node"]["items"]
             yield from filter(None, page["nodes"])
             if not page["pageInfo"]["hasNextPage"]:
@@ -311,6 +326,8 @@ class Board:
             assignees=_logins(content["assignees"]),
             values=values,
             creator=((content.get("creator") or {}).get("login")),
+            author=((content.get("author") or {}).get("login")),
+            repository=((content.get("repository") or {}).get("name")),
         )
 
     def add_options(self, field_name: str, new: list[tuple[str, str]]) -> None:
@@ -510,6 +527,11 @@ class Board:
         })
         issue = data["convertProjectV2DraftIssueItemToIssue"]["item"]["content"]
         return ConvertedIssue(issue["id"], issue["url"], _logins(issue["assignees"]))
+
+    def transfer_issue(self, issue_id: str, repository: str) -> None:
+        """Move an issue to another repository of the organisation; its board item and values stay."""
+        self._client.execute(_TRANSFER, input={"issueId": issue_id,
+                                               "repositoryId": self.repository_id(repository)})
 
     def add_assignees(self, assignable_id: str, logins: frozenset[str]) -> None:
         self._client.execute(_ADD_ASSIGNEES, input={

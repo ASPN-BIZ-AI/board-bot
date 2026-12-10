@@ -119,5 +119,52 @@ class BuildPlanTest(unittest.TestCase):
         self.assertEqual(plan.actions, [])
 
 
+
+def issue(*, author="bob-gh", repository="inbox", assignees=(), **values):
+    return Item(id="issue", kind=ISSUE, content_id="issue-content",
+                updated_at=NOW - timedelta(minutes=10), assignees=frozenset(assignees),
+                values=values, author=author, repository=repository)
+
+
+class ClaimIssueTest(unittest.TestCase):
+    """Weekly cards made with "create issue" (e.g. in the shared repository) instead of as drafts."""
+
+    def test_weekly_issue_without_owner_goes_to_its_authors_team(self):
+        [action] = plan_for(issue(**{FIELDS.week: "2026-11-27"})).actions
+        self.assertEqual((action.kind, action.member.name, action.repository), (Kind.CLAIM, "bob", "team-b"))
+        self.assertTrue(action.fill_owner)
+        self.assertTrue(action.fill_team)
+
+    def test_issue_already_in_its_team_repository_stays(self):
+        [action] = plan_for(issue(repository="team-b", **{FIELDS.week: "2026-11-27"})).actions
+        self.assertEqual((action.kind, action.repository), (Kind.CLAIM, ""))
+
+    def test_existing_team_is_kept(self):
+        [action] = plan_for(issue(**{FIELDS.week: "2026-11-27", FIELDS.team: "AI"})).actions
+        self.assertFalse(action.fill_team)
+
+    def test_issue_without_week_is_left_alone(self):
+        # Backlog issues in a repository are not weekly cards.
+        self.assertEqual(plan_for(issue()).actions, [])
+
+    def test_author_off_the_roster_is_left_alone(self):
+        self.assertEqual(plan_for(issue(author="stranger", **{FIELDS.week: "2026-11-27"})).actions, [])
+
+    def test_issue_with_owner_is_not_claimed(self):
+        card = issue(assignees=["bob-gh"], **{FIELDS.week: "2026-11-27", FIELDS.owner: "alice"})
+        self.assertEqual(plan_for(card).actions, [])
+
+    def test_imported_issue_is_not_claimed(self):
+        card = issue(**{FIELDS.week: "2026-11-27", FIELDS.imported: "notion-1"})
+        self.assertEqual(plan_for(card).actions, [])
+
+    def test_bar_repository_is_never_left(self):
+        card = issue(repository="bars", **{FIELDS.week: "2026-11-27"})
+        plan = build_plan([card], MEMBERS, fields=FIELDS, field_names=FIELD_NAMES, now=NOW,
+                          settle=timedelta(minutes=2), bars_repository="bars")
+        [action] = plan.actions
+        self.assertEqual(action.repository, "")
+
+
 if __name__ == "__main__":
     unittest.main()

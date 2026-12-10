@@ -20,6 +20,7 @@ class Kind(Enum):
     CONVERT = "convert"
     ASSIGN = "assign"
     OWNER = "owner"            # fill 작성자 on a draft still being typed, so it shows under its person
+    CLAIM = "claim"            # weekly issue opened straight in a repository: fill 작성자/팀, move to the team repository
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,7 @@ class Action:
     member: Member | None      # None for roadmap bars
     fill_owner: bool = False
     fill_team: bool = False
-    repository: str = ""       # where a converted draft goes
+    repository: str = ""       # where a converted draft (or a claimed issue) goes; "" keeps it where it is
     close: bool = False        # the card's week is over: close the issue once converted
 
 
@@ -85,6 +86,22 @@ def build_plan(items: Iterable[Item], members: Mapping[str, Member], *, fields: 
             if item.kind == DRAFT and bars_repository:
                 plan.actions.append(Action(Kind.CONVERT, item, None, repository=bars_repository))
             continue
+        if item.kind == ISSUE and not imported and not item.values.get(fields.owner):
+            # Made with "create issue" instead of as a draft, so it lands in whatever repository
+            # was picked and the draft path never sees it. Only weekly cards (주차 set) whose
+            # author is on the roster: the person who opened it wrote it.
+            week = week_of_item(item, fields, field_names)
+            author = next((m for m in members.values() if item.author and m.login == item.author), None)
+            if week is not None and author is not None:
+                moves = item.repository not in (None, author.repository, bars_repository)
+                plan.actions.append(Action(
+                    Kind.CLAIM, item, author,
+                    fill_owner=True,
+                    fill_team=not item.values.get(fields.team),
+                    repository=author.repository if moves else "",
+                ))
+            continue
+
         member = members.get(resolve_owner(item, fields, lanes, members) or "")
         if member is None:
             continue

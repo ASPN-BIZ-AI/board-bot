@@ -17,13 +17,15 @@ log = logging.getLogger(__name__)
 class Report:
     converted: int = 0
     assigned: int = 0
+    claimed: int = 0
     owners: int = 0
     failed: int = 0
     deferred: int = 0
     settling: int = 0
 
     def summary(self) -> str:
-        return (f"converted {self.converted}, assigned {self.assigned}, owners filled {self.owners}, "
+        return (f"converted {self.converted}, assigned {self.assigned}, claimed {self.claimed}, "
+                f"owners filled {self.owners}, "
                 f"failed {self.failed}, deferred {self.deferred}, settling {self.settling}")
 
 
@@ -56,6 +58,9 @@ class Synchronizer:
                     self._convert(action)
                     conversions += 1
                     report.converted += 1
+                elif action.kind is Kind.CLAIM:
+                    self._claim(action)
+                    report.claimed += 1
                 elif action.kind is Kind.OWNER:
                     if self._board.option_id(self._settings.fields.owner, action.member.name):
                         self._board.set_single_select(action.item.id, self._settings.fields.owner,
@@ -73,6 +78,18 @@ class Synchronizer:
                 report.failed += 1
                 log.error("failed on %s: %s", action.item.id, exc)
         return report
+
+    def _claim(self, action: Action) -> None:
+        board, fields, member = self._board, self._settings.fields, action.member
+        # Values first: they live on the board item, which survives the transfer.
+        if board.option_id(fields.owner, member.name):
+            board.set_single_select(action.item.id, fields.owner, member.name)
+        if action.fill_team and board.option_id(fields.team, member.team):
+            board.set_single_select(action.item.id, fields.team, member.team)
+        if not action.item.assignees:
+            board.add_assignees(action.item.content_id, frozenset({member.login}))
+        if action.repository:
+            board.transfer_issue(action.item.content_id, action.repository)
 
     def _convert(self, action: Action) -> None:
         board, fields, member = self._board, self._settings.fields, action.member

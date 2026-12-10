@@ -50,7 +50,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         board = Board(client, settings.organization, settings.project_number)
         candidates = board.scan(settings.fields.imported, settings.backfill_limit,
-                                bars=bool(settings.bars_repository))
+                                bars=bool(settings.bars_repository),
+                                owner_field=settings.fields.owner, week_field=settings.fields.week)
         plan = build_plan(board.items(candidates), settings.members,
                           fields=settings.fields, field_names=board.field_names,
                           now=datetime.now(timezone.utc), settle=settings.settle,
@@ -62,9 +63,9 @@ def main(argv: list[str] | None = None) -> int:
         log.error("could not read the board: %s", exc)
         return 1
 
-    log.info("%d candidate(s): %d to convert, %d to assign, %d settling (%d owner to fill)",
-             len(candidates), plan.count(Kind.CONVERT), plan.count(Kind.ASSIGN), plan.settling,
-             plan.count(Kind.OWNER))
+    log.info("%d candidate(s): %d to convert, %d to assign, %d to claim, %d settling (%d owner to fill)",
+             len(candidates), plan.count(Kind.CONVERT), plan.count(Kind.ASSIGN), plan.count(Kind.CLAIM),
+             plan.settling, plan.count(Kind.OWNER))
     report = Synchronizer(board, settings, dry_run=not args.apply).run(plan)
     log.info(report.summary())
 
