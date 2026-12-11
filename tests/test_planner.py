@@ -127,9 +127,9 @@ def issue(*, author="bob-gh", repository="inbox", owner="org", assignees=(), **v
 
 
 def claim_plan(card, **kwargs):
+    kwargs.setdefault("inbox_repositories", ("inbox",))
     return build_plan([card], MEMBERS, fields=FIELDS, field_names=FIELD_NAMES, now=NOW,
-                      settle=timedelta(minutes=2), organization="org",
-                      inbox_repositories=("inbox",), **kwargs)
+                      settle=timedelta(minutes=2), organization="org", **kwargs)
 
 
 class ClaimIssueTest(unittest.TestCase):
@@ -169,8 +169,11 @@ class ClaimIssueTest(unittest.TestCase):
         [action] = claim_plan(card, bars_repository="bars").actions
         self.assertEqual(action.repository, "")
 
-    def test_wrong_team_repository_is_a_valid_source(self):
-        [action] = claim_plan(issue(repository="team-a", **{FIELDS.week: "2026-11-27"})).actions
+    def test_wrong_team_repository_stays_unless_listed(self):
+        card = issue(repository="team-a", **{FIELDS.week: "2026-11-27"})
+        [action] = claim_plan(card).actions
+        self.assertEqual(action.repository, "")
+        [action] = claim_plan(card, inbox_repositories=("team-a",)).actions
         self.assertEqual(action.repository, "team-b")
 
     def test_unlisted_repository_is_not_moved_but_fields_are_filled(self):

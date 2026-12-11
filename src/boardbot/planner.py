@@ -80,9 +80,10 @@ def build_plan(items: Iterable[Item], members: Mapping[str, Member], *, fields: 
     lanes = [name for name in field_names if LANE.match(name)]
     today = now.date()
     plan = Plan()
-    # Repositories a claimed issue may be moved out of: the team repositories and the shared
-    # inbox(es), all in the board's organisation. Anything else only gets its fields filled.
-    movable = {m.repository for m in members.values()} | set(inbox_repositories)
+    # Repositories a claimed issue may be moved out of: only those listed as inboxes, in the
+    # board's organisation. Anything else (team repositories included) only gets its fields
+    # filled. Moving needs a token that may transfer issues; fine-grained tokens are refused.
+    movable = set(inbox_repositories)
     movable.discard(bars_repository)
     for item in items:
         imported = item.values.get(fields.imported) or ""
