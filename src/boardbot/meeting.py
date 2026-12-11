@@ -10,8 +10,7 @@ end time and place. This module fills in what can be inferred:
   the weekday has already passed (only after the card has settled, so a week
   picked by hand is not raced);
 * ``종료`` one hour after ``시작`` when left empty;
-* ``날짜`` (text, bot owned) as ``12/17 (목)`` from the week and weekday;
-* ``팀`` (bot owned) from the card's person, so a view can be sliced by team.
+* ``날짜`` (text, bot owned) as ``12/17 (목)`` from the week and weekday.
 
 Only empty fields are filled; a value set by a person is kept. ``날짜`` follows
 the card when it is moved to another day or week.
@@ -57,7 +56,6 @@ class MeetingFields:
     day: str = "날짜"
     attendees: str = "참석"
     source: str = "원본"
-    team: str = "팀"               # bot owned: the team of the card's person (from 이름 option descriptions)
     end_prefix: str = "~"          # end options read "~11:30" on the card
 
     def mirrored(self) -> tuple[str, ...]:
@@ -187,7 +185,7 @@ def attendees(card: Card, people: Mapping[str, str], order: Sequence[str],
 
 
 def reconcile(cards: Sequence[Card], *, people: Mapping[str, str], order: Sequence[str],
-              now: datetime, settle: timedelta, teams: Mapping[str, str] | None = None,
+              now: datetime, settle: timedelta,
               fields: MeetingFields = MeetingFields()) -> list[Action]:
     """Actions for the whole board: fills on originals, then copies kept in step."""
     originals = {c.item: c for c in cards if not c.get(fields.source)}
@@ -195,12 +193,6 @@ def reconcile(cards: Sequence[Card], *, people: Mapping[str, str], order: Sequen
     for c in cards:
         if c.get(fields.source):
             copies.setdefault(c.get(fields.source), []).append(c)
-
-    teams = teams or {}
-
-    def team_change(card: Card) -> list[Change]:
-        team = teams.get(card.get(fields.person))
-        return [Change(fields.team, team)] if team and team != card.get(fields.team) else []
 
     actions: list[Action] = []
     for card in originals.values():
@@ -212,7 +204,6 @@ def reconcile(cards: Sequence[Card], *, people: Mapping[str, str], order: Sequen
         if text != card.get(fields.attendees):
             changes.append(Change(fields.attendees, text))
             card = card.with_value(fields.attendees, text)
-        changes += team_change(card)
         if changes:
             actions.append(Action(Op.SET, item=card.item, changes=tuple(changes)))
         originals[card.item] = card
@@ -230,7 +221,6 @@ def reconcile(cards: Sequence[Card], *, people: Mapping[str, str], order: Sequen
                 continue
             seen.add(name)
             diff = tuple(Change(f, card.get(f)) for f in fields.mirrored() if copy.get(f) != card.get(f))
-            diff += tuple(team_change(copy))
             if diff:
                 actions.append(Action(Op.SET, item=copy.item, changes=diff))
             if copy.title != card.title and copy.content:
@@ -240,7 +230,6 @@ def reconcile(cards: Sequence[Card], *, people: Mapping[str, str], order: Sequen
                 continue
             values = [Change(fields.person, name), Change(fields.source, card.item)]
             values += [Change(f, card.get(f)) for f in fields.mirrored() if card.get(f) is not None]
-            values += [Change(fields.team, teams[name])] if name in teams else []
             actions.append(Action(Op.CREATE, title=card.title, changes=tuple(values)))
 
     for orphans in copies.values():  # original deleted (or no longer on the board)
@@ -260,7 +249,7 @@ query($org: String!, $number: Int!, $after: String) {
     id
     fields(first: 50) { nodes {
       ... on ProjectV2FieldCommon { id name }
-      ... on ProjectV2SingleSelectField { options { id name description } }
+      ... on ProjectV2SingleSelectField { options { id name } }
       ... on ProjectV2IterationField { configuration {
         iterations { id startDate } completedIterations { id startDate } } }
     } }
@@ -358,14 +347,11 @@ def sync_meetings(client: GitHubClient, organization: str, number: int, *, peopl
     options = {name: {o["name"]: o["id"] for o in node["options"]}
                for name, node in by_name.items() if node.get("options") is not None}
     order = list(options[fields.person])
-    # 이름 option descriptions carry the team, when the board has a 팀 field with that option.
-    teams = {o["name"]: o["description"] for o in by_name[fields.person]["options"]
-             if fields.team in options and o.get("description") in options[fields.team]}
     weeks = _weeks(by_name[fields.week])
     known = {login: name for login, name in people.items() if name in options[fields.person]}
 
     cards = _cards(nodes, fields.week)
-    actions = reconcile(cards, people=known, order=order, now=now, settle=settle, teams=teams, fields=fields)
+    actions = reconcile(cards, people=known, order=order, now=now, settle=settle, fields=fields)
     if not delete_guard(actions, sum(1 for c in cards if c.get(fields.source))):
         log.error("meeting board: refusing to remove that many copies at once; nothing removed")
         actions = [a for a in actions if a.op is not Op.DELETE]
