@@ -16,7 +16,7 @@ OLD = NOW - timedelta(minutes=10)
 
 def card(item="o", creator="bob-gh", updated=OLD, title="회의", assignees=(), **values):
     names = {"person": "이름", "week": "주차", "weekday": "요일", "start": "시작", "end": "종료",
-             "place": "위치", "day": "날짜", "attendees": "참석", "source": "원본"}
+             "place": "위치", "day": "날짜", "attendees": "참석", "source": "원본", "team": "팀"}
     return Card(item=item, creator=creator, updated=updated, title=title, content="d-" + item,
                 assignees=tuple(assignees), values={names[k]: v for k, v in values.items()})
 
@@ -25,8 +25,11 @@ def changes(c, now=NOW):
     return {ch.field: ch.value for ch in plan(c, people=PEOPLE, now=now, settle=SETTLE)}
 
 
-def run(*cards, now=NOW):
-    return reconcile(list(cards), people=PEOPLE, order=ORDER, now=now, settle=SETTLE)
+TEAMS = {"밥": "BPA", "에이미": "AAA", "캣": "SAA"}
+
+
+def run(*cards, now=NOW, teams=None):
+    return reconcile(list(cards), people=PEOPLE, order=ORDER, now=now, settle=SETTLE, teams=teams)
 
 
 def by_op(actions, op):
@@ -153,6 +156,18 @@ class CopiesTest(unittest.TestCase):
         created = {c.field: c.value for c in by_op(actions, Op.CREATE)[0].changes}
         self.assertEqual((created["이름"], created["주차"], created["종료"], created["날짜"]),
                          ("에이미", THIS, "~11:00", "12/11 (금)"))
+
+    def test_team_follows_each_cards_person(self):
+        original = card(assignees=("cat-gh",), **{**FULL, "attendees": "밥·캣"})
+        copy = card(item="c", **{**FULL, "person": "캣", "source": "o", "attendees": "밥·캣", "team": "BPA"})
+        actions = run(original, copy, teams=TEAMS)
+        sets = {a.item: {c.field: c.value for c in a.changes} for a in by_op(actions, Op.SET)}
+        self.assertEqual(sets, {"o": {"팀": "BPA"}, "c": {"팀": "SAA"}})
+
+    def test_new_copy_gets_its_own_team(self):
+        actions = run(card(assignees=("amy-gh",), **{**FULL, "team": "BPA"}), teams=TEAMS)
+        created = {c.field: c.value for c in by_op(actions, Op.CREATE)[0].changes}
+        self.assertEqual((created["이름"], created["팀"]), ("에이미", "AAA"))
 
     def test_delete_guard(self):
         many = [Action(Op.DELETE, item=str(i)) for i in range(30)]
