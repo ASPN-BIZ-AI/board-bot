@@ -16,14 +16,16 @@ Only empty fields are filled; a value set by a person is kept. ``날짜`` follow
 the card when it is moved to another day or week.
 
 Meetings with several people: the assignees of a card are its other attendees.
-The bot keeps one copy of the card in each attendee's lane. A copy carries the
-original's item id in ``원본`` and mirrors its title, day, week, times and place;
-it is created, updated and removed with the original. Every card of a meeting
-with more than one attendee shows them all in ``참석``.
+The bot keeps one copy of the card in each attendee's lane. A copy is a draft
+whose body names its original (a hidden marker under a short note) and mirrors
+the original's title, day, week, times and place; it is created, updated and
+removed with the original. Every card of a shared meeting carries all attendees
+as assignees, so their pictures show on each card.
 """
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum
@@ -36,13 +38,25 @@ log = logging.getLogger(__name__)
 LOCAL = timezone(timedelta(hours=9))
 WEEKDAYS = ("월", "화", "수", "목", "금", "토", "일")
 DEFAULT_LENGTH = timedelta(hours=1)
-SEPARATOR = "·"
 # Raise a notice when fewer weeks than this are left in the week field.
 WEEKS_WARNING = 8
 WEEKS_NOTICE_TITLE = "[board-bot] 미팅 일정 보드 주차 연장 필요"
 # Refuse to delete more copies than this share at once (minimum below): a sign of a partial read.
 MAX_DELETE_SHARE = 0.5
 MIN_DELETE_GUARD = 20
+
+_MARKER = re.compile(r"<!--\s*meeting-copy-of:\s*(\S+)\s*-->")
+
+
+def copy_body(original: str, owner: str | None) -> str:
+    who = f"{owner}님이 등록한 " if owner else ""
+    return (f"{who}미팅의 복사본입니다. 시간·위치·참석자는 원본 카드에서 고쳐 주세요.\n\n"
+            f"<!-- meeting-copy-of: {original} -->")
+
+
+def source_of(body: str | None) -> str | None:
+    match = _MARKER.search(body or "")
+    return match.group(1) if match else None
 
 
 @dataclass(frozen=True)
@@ -54,13 +68,11 @@ class MeetingFields:
     end: str = "종료"
     place: str = "위치"
     day: str = "날짜"
-    attendees: str = "참석"
-    source: str = "원본"
     end_prefix: str = "~"          # end options read "~11:30" on the card
 
     def mirrored(self) -> tuple[str, ...]:
-        """Fields a copy takes from its original (besides the title)."""
-        return (self.weekday, self.week, self.start, self.end, self.place, self.day, self.attendees)
+        """Fields a copy takes from its original (besides title and assignees)."""
+        return (self.weekday, self.week, self.start, self.end, self.place, self.day)
 
 
 @dataclass(frozen=True)
@@ -69,8 +81,9 @@ class Card:
     creator: str | None
     updated: datetime
     title: str = ""
-    content: str | None = None     # draft issue id, for renaming copies
+    content: str | None = None     # draft issue id, for renaming and assigning
     assignees: tuple[str, ...] = ()
+    source: str | None = None      # original's item id, for copies
     values: Mapping[str, object] = field(default_factory=dict)  # field name -> option/text/week date
 
     def get(self, name: str):
@@ -89,8 +102,9 @@ class Change:
 
 
 class Op(Enum):
-    SET = "set"          # set or clear a field on an item
+    SET = "set"          # set or clear fields on an item
     TITLE = "title"      # rename a copy
+    ASSIGN = "assign"    # set a card's assignees to the meeting's attendees
     CREATE = "create"    # new copy for an attendee
     DELETE = "delete"    # copy no longer needed
 
@@ -101,6 +115,8 @@ class Action:
     item: str | None = None
     content: str | None = None
     title: str | None = None
+    body: str | None = None
+    logins: tuple[str, ...] = ()
     changes: tuple[Change, ...] = ()
 
 
@@ -174,45 +190,34 @@ def plan(card: Card, *, people: Mapping[str, str], now: datetime, settle: timede
     return changes
 
 
-def attendees(card: Card, people: Mapping[str, str], order: Sequence[str],
-              fields: MeetingFields = MeetingFields()) -> list[str]:
-    """Everyone at the meeting, in 이름 option order: the card's person and its assignees."""
-    names = {people[login] for login in card.assignees if login in people}
-    if card.get(fields.person):
-        names.add(card.get(fields.person))
-    rank = {name: i for i, name in enumerate(order)}
-    return sorted(names, key=lambda name: (rank.get(name, len(rank)), name))
-
-
-def reconcile(cards: Sequence[Card], *, people: Mapping[str, str], order: Sequence[str],
-              now: datetime, settle: timedelta,
+def reconcile(cards: Sequence[Card], *, people: Mapping[str, str], now: datetime, settle: timedelta,
               fields: MeetingFields = MeetingFields()) -> list[Action]:
     """Actions for the whole board: fills on originals, then copies kept in step."""
-    originals = {c.item: c for c in cards if not c.get(fields.source)}
+    logins = {name: login for login, name in people.items()}
+    originals = {c.item: c for c in cards if not c.source}
     copies: dict[str, list[Card]] = {}
     for c in cards:
-        if c.get(fields.source):
-            copies.setdefault(c.get(fields.source), []).append(c)
+        if c.source:
+            copies.setdefault(c.source, []).append(c)
 
     actions: list[Action] = []
     for card in originals.values():
         changes = plan(card, people=people, now=now, settle=settle, fields=fields)
         for change in changes:
             card = card.with_value(change.field, change.value)
-        everyone = attendees(card, people, order, fields)
-        text = SEPARATOR.join(everyone) if len(everyone) > 1 else None
-        if text != card.get(fields.attendees):
-            changes.append(Change(fields.attendees, text))
-            card = card.with_value(fields.attendees, text)
         if changes:
             actions.append(Action(Op.SET, item=card.item, changes=tuple(changes)))
-        originals[card.item] = card
 
-        settled = now - card.updated >= settle
         mine = copies.pop(card.item, [])
-        if not settled:
+        if now - card.updated < settle:
             continue
-        wanted = [name for name in everyone if name != card.get(fields.person)]
+        owner = card.get(fields.person)
+        wanted = sorted({people[l] for l in card.assignees if l in people} - {owner})
+        # Shared meeting: every card lists everyone (the owner joins the original's assignees).
+        everyone = tuple(sorted(set(card.assignees) | ({logins[owner]} if owner in logins else set())))
+        if wanted and card.content and set(everyone) != set(card.assignees):
+            actions.append(Action(Op.ASSIGN, item=card.item, content=card.content, logins=everyone))
+
         seen: set[str] = set()
         for copy in mine:
             name = copy.get(fields.person)
@@ -225,12 +230,15 @@ def reconcile(cards: Sequence[Card], *, people: Mapping[str, str], order: Sequen
                 actions.append(Action(Op.SET, item=copy.item, changes=diff))
             if copy.title != card.title and copy.content:
                 actions.append(Action(Op.TITLE, item=copy.item, content=copy.content, title=card.title))
+            if set(copy.assignees) != set(everyone) and copy.content:
+                actions.append(Action(Op.ASSIGN, item=copy.item, content=copy.content, logins=everyone))
         for name in wanted:
             if name in seen:
                 continue
-            values = [Change(fields.person, name), Change(fields.source, card.item)]
+            values = [Change(fields.person, name)]
             values += [Change(f, card.get(f)) for f in fields.mirrored() if card.get(f) is not None]
-            actions.append(Action(Op.CREATE, title=card.title, changes=tuple(values)))
+            actions.append(Action(Op.CREATE, title=card.title, body=copy_body(card.item, owner),
+                                  logins=everyone, changes=tuple(values)))
 
     for orphans in copies.values():  # original deleted (or no longer on the board)
         actions += [Action(Op.DELETE, item=copy.item) for copy in orphans]
@@ -257,7 +265,7 @@ query($org: String!, $number: Int!, $after: String) {
       pageInfo { hasNextPage endCursor }
       nodes { id isArchived updatedAt
         content {
-          ... on DraftIssue { id title creator { login } assignees(first: 20) { nodes { login } } }
+          ... on DraftIssue { id title body creator { login } assignees(first: 20) { nodes { login } } }
           ... on Issue { title author { login } assignees(first: 20) { nodes { login } } }
         }
         fieldValues(first: 30) { nodes {
@@ -278,17 +286,18 @@ mutation($p: ID!, $i: ID!, $f: ID!) {
   clearProjectV2ItemFieldValue(input: {projectId: $p, itemId: $i, fieldId: $f}) { clientMutationId }
 }"""
 _CREATE = """
-mutation($p: ID!, $t: String!) {
-  addProjectV2DraftIssue(input: {projectId: $p, title: $t}) { projectItem { id } }
+mutation($p: ID!, $t: String!, $b: String!, $a: [ID!]) {
+  addProjectV2DraftIssue(input: {projectId: $p, title: $t, body: $b, assigneeIds: $a}) { projectItem { id } }
 }"""
-_RENAME = """
-mutation($d: ID!, $t: String!) {
-  updateProjectV2DraftIssue(input: {draftIssueId: $d, title: $t}) { draftIssue { id } }
+_DRAFT = """
+mutation($input: UpdateProjectV2DraftIssueInput!) {
+  updateProjectV2DraftIssue(input: $input) { draftIssue { id } }
 }"""
 _DELETE = """
 mutation($p: ID!, $i: ID!) {
   deleteProjectV2Item(input: {projectId: $p, itemId: $i}) { deletedItemId }
 }"""
+_USER = "query($login: String!) { user(login: $login) { id } }"
 
 
 def _cards(nodes: Iterable[dict], week_field: str) -> list[Card]:
@@ -303,13 +312,15 @@ def _cards(nodes: Iterable[dict], week_field: str) -> list[Card]:
                 raw = value.get("name") or value.get("text") or value.get("startDate")
                 values[name] = date.fromisoformat(raw) if name == week_field and raw else raw
         content = node.get("content") or {}
+        draft = "creator" in content
         creator = (content.get("creator") or content.get("author") or {}).get("login")
         assignees = tuple(a["login"] for a in (content.get("assignees") or {}).get("nodes", []) if a)
         cards.append(Card(
             item=node["id"], creator=creator,
             updated=datetime.fromisoformat(node["updatedAt"].replace("Z", "+00:00")),
-            title=content.get("title") or "", content=content.get("id") if "creator" in content else None,
-            assignees=assignees, values=values))
+            title=content.get("title") or "", content=content.get("id") if draft else None,
+            assignees=assignees, source=source_of(content.get("body")) if draft else None,
+            values=values))
     return cards
 
 
@@ -337,26 +348,32 @@ def sync_meetings(client: GitHubClient, organization: str, number: int, *, peopl
         after = page["endCursor"]
 
     by_name = {f["name"]: f for f in project["fields"]["nodes"] if f}
-    needed = (fields.person, fields.week, fields.weekday, fields.start, fields.end, fields.place,
-              fields.day, fields.attendees, fields.source)
+    needed = (fields.person, fields.week, fields.weekday, fields.start, fields.end, fields.place, fields.day)
     missing = [name for name in needed if name not in by_name]
     if missing:
         raise RuntimeError(f"meeting project is missing fields: {', '.join(missing)}")
-    if fields.person not in {n for n, f in by_name.items() if f.get("options") is not None}:
-        raise RuntimeError(f"meeting project field {fields.person!r} must be a single select")
     options = {name: {o["name"]: o["id"] for o in node["options"]}
                for name, node in by_name.items() if node.get("options") is not None}
-    order = list(options[fields.person])
+    if fields.person not in options:
+        raise RuntimeError(f"meeting project field {fields.person!r} must be a single select")
     weeks = _weeks(by_name[fields.week])
     known = {login: name for login, name in people.items() if name in options[fields.person]}
 
     cards = _cards(nodes, fields.week)
-    actions = reconcile(cards, people=known, order=order, now=now, settle=settle, fields=fields)
-    if not delete_guard(actions, sum(1 for c in cards if c.get(fields.source))):
+    actions = reconcile(cards, people=known, now=now, settle=settle, fields=fields)
+    if not delete_guard(actions, sum(1 for c in cards if c.source)):
         log.error("meeting board: refusing to remove that many copies at once; nothing removed")
         actions = [a for a in actions if a.op is not Op.DELETE]
         report.failed += 1
     actions = actions[:max_actions]
+
+    user_ids: dict[str, str] = {}
+
+    def ids(logins: Iterable[str]) -> list[str]:
+        for login in logins:
+            if login not in user_ids:
+                user_ids[login] = client.execute(_USER, login=login)["user"]["id"]
+        return [user_ids[login] for login in logins]
 
     def payload(change: Change) -> dict | None:
         if change.field == fields.week:
@@ -388,10 +405,13 @@ def sync_meetings(client: GitHubClient, organization: str, number: int, *, peopl
             if action.op is Op.SET:
                 apply(action.item, action.changes)
             elif action.op is Op.TITLE:
-                client.execute(_RENAME, d=action.content, t=action.title)
+                client.execute(_DRAFT, input={"draftIssueId": action.content, "title": action.title})
+            elif action.op is Op.ASSIGN:
+                client.execute(_DRAFT, input={"draftIssueId": action.content,
+                                              "assigneeIds": ids(action.logins)})
             elif action.op is Op.CREATE:
-                item = client.execute(_CREATE, p=project["id"], t=action.title or "미팅")[
-                    "addProjectV2DraftIssue"]["projectItem"]["id"]
+                item = client.execute(_CREATE, p=project["id"], t=action.title or "미팅", b=action.body or "",
+                                      a=ids(action.logins))["addProjectV2DraftIssue"]["projectItem"]["id"]
                 apply(item, action.changes)
             elif action.op is Op.DELETE:
                 client.execute(_DELETE, p=project["id"], i=action.item)
