@@ -1,8 +1,8 @@
 import unittest
 from datetime import date, datetime, timedelta, timezone
 
-from boardbot.meeting import (Action, Card, Op, _check_weeks, copy_body, delete_guard, end_for, label,
-                              plan, reconcile, source_of, week_for)
+from boardbot.meeting import (Action, Card, Op, _check_weeks, copy_body, delete_guard, end_for, plan,
+                              reconcile, source_of, week_for)
 
 KST = timezone(timedelta(hours=9))
 NOW = datetime(2026, 12, 10, 9, 0, tzinfo=KST)  # Thursday
@@ -15,7 +15,7 @@ OLD = NOW - timedelta(minutes=10)
 
 def card(item="o", creator="bob-gh", updated=OLD, title="회의", assignees=(), source=None, **values):
     names = {"person": "이름", "week": "주차", "weekday": "요일", "start": "시작", "end": "종료",
-             "place": "위치", "day": "날짜"}
+             "place": "위치"}
     return Card(item=item, creator=creator, updated=updated, title=title, content="d-" + item,
                 assignees=tuple(assignees), source=source, values={names[k]: v for k, v in values.items()})
 
@@ -32,7 +32,7 @@ def by_op(actions, op):
     return [a for a in actions if a.op is op]
 
 
-FULL = dict(person="밥", week=THIS, weekday="금", day="12/11 (금)", start="14:00", end="~15:00", place="본사")
+FULL = dict(person="밥", week=THIS, weekday="금", start="14:00", end="~15:00", place="본사")
 ALL = ("amy-gh", "bob-gh", "cat-gh")
 
 
@@ -47,10 +47,6 @@ class HelpersTest(unittest.TestCase):
     def test_weekend_rolls_over(self):
         self.assertEqual(week_for("월", date(2026, 12, 12)), NEXT)
 
-    def test_label(self):
-        self.assertEqual(label(THIS, "목"), "12/10 (목)")
-        self.assertEqual(label(date(2026, 12, 28), "금"), "1/1 (금)")
-
     def test_end_for(self):
         self.assertEqual(end_for("10:00"), "~11:00")
         self.assertEqual(end_for("19:30"), "~20:30")
@@ -59,14 +55,10 @@ class HelpersTest(unittest.TestCase):
 
 class PlanTest(unittest.TestCase):
     def test_new_card_in_weekday_column(self):
-        self.assertEqual(changes(card(weekday="금")), {"이름": "밥", "주차": THIS, "날짜": "12/11 (금)"})
+        self.assertEqual(changes(card(weekday="금")), {"이름": "밥", "주차": THIS})
 
     def test_person_and_week_set_by_hand_are_kept(self):
-        self.assertEqual(changes(card(person="에이미", week=NEXT, weekday="화", day="12/15 (화)")), {})
-
-    def test_label_follows_a_moved_card(self):
-        self.assertEqual(changes(card(person="밥", week=THIS, weekday="수", day="12/10 (목)")),
-                         {"날짜": "12/9 (수)"})
+        self.assertEqual(changes(card(person="에이미", week=NEXT, weekday="화")), {})
 
     def test_week_waits_for_the_card_to_settle(self):
         self.assertEqual(changes(card(person="밥", weekday="금", updated=NOW - timedelta(seconds=30))), {})
@@ -152,8 +144,7 @@ class CopiesTest(unittest.TestCase):
         fills = {c.field: c.value for c in by_op(actions, Op.SET)[0].changes}
         self.assertEqual(fills["이름"], "밥")
         created = {c.field: c.value for c in by_op(actions, Op.CREATE)[0].changes}
-        self.assertEqual((created["이름"], created["주차"], created["종료"], created["날짜"]),
-                         ("에이미", THIS, "~11:00", "12/11 (금)"))
+        self.assertEqual((created["이름"], created["주차"], created["종료"]), ("에이미", THIS, "~11:00"))
 
     def test_marker_round_trip(self):
         self.assertEqual(source_of(copy_body("PVTI_x", "밥")), "PVTI_x")

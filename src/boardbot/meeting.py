@@ -9,11 +9,9 @@ end time and place. This module fills in what can be inferred:
 * ``주차`` for cards that have a weekday but no week: this week, or next week when
   the weekday has already passed (only after the card has settled, so a week
   picked by hand is not raced);
-* ``종료`` one hour after ``시작`` when left empty;
-* ``날짜`` (text, bot owned) as ``12/17 (목)`` from the week and weekday.
+* ``종료`` one hour after ``시작`` when left empty.
 
-Only empty fields are filled; a value set by a person is kept. ``날짜`` follows
-the card when it is moved to another day or week.
+Only empty fields are filled; a value set by a person is kept.
 
 Meetings with several people: the assignees of a card are its other attendees.
 The bot keeps one copy of the card in each attendee's lane. A copy is a draft
@@ -67,12 +65,11 @@ class MeetingFields:
     start: str = "시작"
     end: str = "종료"
     place: str = "위치"
-    day: str = "날짜"
     end_prefix: str = "~"          # end options read "~11:30" on the card
 
     def mirrored(self) -> tuple[str, ...]:
         """Fields a copy takes from its original (besides title and assignees)."""
-        return (self.weekday, self.week, self.start, self.end, self.place, self.day)
+        return (self.weekday, self.week, self.start, self.end, self.place)
 
 
 @dataclass(frozen=True)
@@ -147,12 +144,6 @@ def week_for(weekday: str, today: date) -> date | None:
     return this + timedelta(weeks=1) if WEEKDAYS.index(weekday) < today.weekday() else this
 
 
-def label(week: date, weekday: str) -> str | None:
-    if weekday not in WEEKDAYS:
-        return None
-    day = week + timedelta(days=WEEKDAYS.index(weekday))
-    return f"{day.month}/{day.day} ({weekday})"
-
 
 def end_for(start: str, prefix: str = MeetingFields.end_prefix) -> str | None:
     try:
@@ -182,11 +173,6 @@ def plan(card: Card, *, people: Mapping[str, str], now: datetime, settle: timede
         end = end_for(start, fields.end_prefix)
         if end:
             changes.append(Change(fields.end, end))
-
-    if week and weekday:
-        text = label(week, weekday)
-        if text and text != card.get(fields.day):
-            changes.append(Change(fields.day, text))
     return changes
 
 
@@ -348,7 +334,7 @@ def sync_meetings(client: GitHubClient, organization: str, number: int, *, peopl
         after = page["endCursor"]
 
     by_name = {f["name"]: f for f in project["fields"]["nodes"] if f}
-    needed = (fields.person, fields.week, fields.weekday, fields.start, fields.end, fields.place, fields.day)
+    needed = (fields.person, fields.week, fields.weekday, fields.start, fields.end, fields.place)
     missing = [name for name in needed if name not in by_name]
     if missing:
         raise RuntimeError(f"meeting project is missing fields: {', '.join(missing)}")
