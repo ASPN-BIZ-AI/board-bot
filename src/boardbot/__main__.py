@@ -13,6 +13,7 @@ from .client import GitHubClient, GraphQLError, RateLimited
 from .config import ConfigError, load_settings
 from .notices import open_once, warn_if_token_expiring
 from .planner import Kind, build_plan
+from .meeting import MeetingReport, sync_meetings
 from .presence import PresenceReport, reset_presence
 from .scheduler import ScheduleReport, sync_schedule
 from .sync import Report, Synchronizer
@@ -110,12 +111,26 @@ def main(argv: list[str] | None = None) -> int:
             presence = PresenceReport(failed=1)
         log.info(presence.summary())
 
+    meetings = MeetingReport(skipped=True)
+    if settings.meeting_project:
+        try:
+            meetings = sync_meetings(client, settings.organization, settings.meeting_project,
+                                     people={m.login: m.name for m in settings.members.values()},
+                                     now=datetime.now(timezone.utc), dry_run=not args.apply,
+                                     notify=notify if args.apply else None)
+        except RateLimited:
+            log.warning("rate limited while updating the meeting board; will retry next run")
+        except (GraphQLError, RuntimeError) as exc:
+            log.error("could not update the meeting board: %s", exc)
+            meetings = MeetingReport(failed=1)
+        log.info(meetings.summary())
+
     try:
         warn_if_token_expiring(client, settings.notice_repository, settings.notice_assignee)
     except GraphQLError as exc:
         log.warning("token check skipped: %s", exc)
 
-    return 1 if report.failed or schedule.failed or weeks.failed or presence.failed else 0
+    return 1 if report.failed or schedule.failed or weeks.failed or presence.failed or meetings.failed else 0
 
 
 if __name__ == "__main__":

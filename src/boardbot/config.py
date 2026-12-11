@@ -55,6 +55,8 @@ class Settings:
     days_off: tuple[date, ...] = ()
     # In/out board (separate project) reset every night; unset disables it.
     presence_project: int | None = None
+    # Meeting board (separate project) kept filled in; unset disables it.
+    meeting_project: int | None = None
     # Shared repositories a weekly card may be opened in by mistake; claimed issues there are
     # moved to the author's team repository. Team repositories are always allowed as sources.
     inbox_repositories: tuple[str, ...] = ()
@@ -124,6 +126,7 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         bars_repository=env.get("BOARD_BARS_REPO") or None,
         days_off=parse_days(env.get("BOARD_DAYS_OFF", "")),
         presence_project=_int(env, "BOARD_PRESENCE_PROJECT_NUMBER") or None,
+        meeting_project=_int(env, "BOARD_MEETING_PROJECT_NUMBER") or None,
         inbox_repositories=tuple(name.strip() for name in env.get("BOARD_INBOX_REPOS", "").split(",")
                                  if name.strip()),
     )
