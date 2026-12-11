@@ -342,8 +342,10 @@ def sync_meetings(client: GitHubClient, organization: str, number: int, *, peopl
     missing = [name for name in needed if name not in by_name]
     if missing:
         raise RuntimeError(f"meeting project is missing fields: {', '.join(missing)}")
-    options = {name: {o["name"]: o["id"] for o in by_name[name].get("options", [])}
-               for name in (fields.person, fields.weekday, fields.start, fields.end)}
+    if fields.person not in {n for n, f in by_name.items() if f.get("options") is not None}:
+        raise RuntimeError(f"meeting project field {fields.person!r} must be a single select")
+    options = {name: {o["name"]: o["id"] for o in node["options"]}
+               for name, node in by_name.items() if node.get("options") is not None}
     order = list(options[fields.person])
     weeks = _weeks(by_name[fields.week])
     known = {login: name for login, name in people.items() if name in options[fields.person]}
